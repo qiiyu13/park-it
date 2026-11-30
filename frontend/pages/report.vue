@@ -2,8 +2,8 @@
   <div>
     <PageHeader title="Laporan" subtitle="Ringkasan transaksi dan settlement e-money." />
 
-    <!-- Date filter -->
-    <div class="mb-4 rounded-lg border border-border bg-surface p-4 shadow-brutal-sm">
+    <!-- Date filter (the revenue tab has its own month/year picker) -->
+    <div v-if="activeTab !== 'revenue'" class="mb-4 rounded-lg border border-border bg-surface p-4 shadow-brutal-sm">
       <div class="mb-3 flex gap-2">
         <Button size="sm" variant="outline" @click="setToday">Hari Ini</Button>
         <Button size="sm" variant="outline" @click="setThisWeek">Minggu Ini</Button>
@@ -110,6 +110,9 @@
       />
     </div>
 
+    <!-- Revenue: units and takings per day x shift x vehicle type, yearly recap + tax -->
+    <ReportRevenueReport v-if="activeTab === 'revenue'" />
+
     <!-- E-Money tab -->
     <div v-if="activeTab === 'emoney'">
       <div v-if="emoneyReport" class="mb-4 grid grid-cols-2 gap-4 sm:grid-cols-3 lg:grid-cols-4">
@@ -141,6 +144,7 @@ const tabs = [
   { key: 'shift', label: 'Per Shift' },
   { key: 'exit-gate', label: 'Per Pos Keluar' },
   { key: 'lost', label: 'Karcis Hilang' },
+  { key: 'revenue', label: 'Pendapatan' },
   { key: 'emoney', label: 'E-Money' },
 ]
 

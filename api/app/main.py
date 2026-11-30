@@ -121,6 +121,14 @@ async def lifespan(app: FastAPI):
                 "pos",
             ),
             (
+                "parking_tax_percent",
+                "0",
+                "string",
+                "Pajak parkir (%)",
+                "Dipakai di Laporan Pendapatan Tahunan: pajak = persen x total pendapatan parkir. Isi 0 bila tidak ada.",
+                "report",
+            ),
+            (
                 "cash_auto_open",
                 "true",
                 "bool",

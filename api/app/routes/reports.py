@@ -17,6 +17,7 @@ from api.app.models.site_config import SiteConfig
 from api.app.models.user import User
 from api.app.models.vehicle_type import VehicleType
 from api.app.schemas.report import EmoneyReport, ShiftReport, ShiftReportItem, SummaryReport
+from api.app.services import revenue_report
 from api.app.services.report_export import (
     export_summary_csv,
     export_summary_pdf,
@@ -491,3 +492,66 @@ async def export_summary(
         media_type=media_type,
         headers={"Content-Disposition": f'attachment; filename="{filename}"'},
     )
+
+
+XLSX = "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet"
+
+
+async def _site_name(db: AsyncSession) -> str:
+    site = (await db.execute(select(SiteConfig))).scalar_one_or_none()
+    return site.name if site else "E-Parking"
+
+
+def _xlsx(content: bytes, filename: str) -> Response:
+    return Response(
+        content=content,
+        media_type=XLSX,
+        headers={"Content-Disposition": f'attachment; filename="{filename}"'},
+    )
+
+
+@router.get("/revenue/daily")
+async def get_revenue_daily(
+    month: str = Query(..., pattern=r"^\d{4}-\d{2}$"),
+    gate_out_id: int | None = Query(None),
+    db: AsyncSession = Depends(get_db),
+    current_user: dict = Depends(require_admin),
+) -> dict:
+    """Units and takings per day x shift x vehicle type for each exit booth."""
+    year, mon = (int(p) for p in month.split("-"))
+    if not 1 <= mon <= 12:
+        raise HTTPException(status_code=422, detail="Bulan tidak valid")
+    return await revenue_report.daily_report(db, year, mon, gate_out_id)
+
+
+@router.get("/revenue/daily/export")
+async def export_revenue_daily(
+    month: str = Query(..., pattern=r"^\d{4}-\d{2}$"),
+    gate_out_id: int | None = Query(None),
+    db: AsyncSession = Depends(get_db),
+    current_user: dict = Depends(require_admin),
+) -> Response:
+    report = await get_revenue_daily(month, gate_out_id, db, current_user)
+    content = revenue_report.daily_xlsx(report, await _site_name(db))
+    return _xlsx(content, f"Pendapatan_Harian_{month}.xlsx")
+
+
+@router.get("/revenue/yearly")
+async def get_revenue_yearly(
+    year: int = Query(..., ge=2000, le=2100),
+    db: AsyncSession = Depends(get_db),
+    current_user: dict = Depends(require_admin),
+) -> dict:
+    """Months x exit booths with parking tax and visits per vehicle type."""
+    return await revenue_report.yearly_report(db, year)
+
+
+@router.get("/revenue/yearly/export")
+async def export_revenue_yearly(
+    year: int = Query(..., ge=2000, le=2100),
+    db: AsyncSession = Depends(get_db),
+    current_user: dict = Depends(require_admin),
+) -> Response:
+    report = await revenue_report.yearly_report(db, year)
+    content = revenue_report.yearly_xlsx(report, await _site_name(db))
+    return _xlsx(content, f"Pendapatan_Tahunan_{year}.xlsx")
