@@ -161,3 +161,51 @@ class TestRateLimitMiddleware:
             resp = client.post("/api/login")
 
         assert resp.status_code == 200
+
+
+def _full_redis(count: int):
+    import time
+
+    mock_redis = AsyncMock()
+    mock_redis.zremrangebyscore = AsyncMock()
+    mock_redis.zcard = AsyncMock(return_value=count)
+    mock_redis.zadd = AsyncMock()
+    mock_redis.expire = AsyncMock()
+    mock_redis.zrange = AsyncMock(return_value=[[b"", time.time()]])
+    mock_client = AsyncMock()
+    mock_client.client = mock_redis
+    return mock_client
+
+
+class TestServerAndBoothTraffic:
+    """Server-hosted booth bridge + local browser share 127.0.0.1 (site, 2026-12-01)."""
+
+    def test_loopback_skips_fallback_but_not_named_limits(self, rate_limit_app):
+        with patch("api.app.middleware.rate_limit.redis_client", _full_redis(99)):
+            client = TestClient(rate_limit_app)
+            local = {"X-Real-IP": "127.0.0.1"}
+            assert client.get("/other", headers=local).status_code == 200
+            assert client.post("/api/login", headers=local).status_code == 429
+            assert client.get("/other", headers={"X-Real-IP": "192.168.1.81"}).status_code == 429
+
+    def test_faked_forwarded_for_does_not_count_as_loopback(self, rate_limit_app):
+        with patch("api.app.middleware.rate_limit.redis_client", _full_redis(99)):
+            client = TestClient(rate_limit_app)
+            resp = client.get("/other", headers={
+                "X-Forwarded-For": "127.0.0.1, 192.168.1.50", "X-Real-IP": "192.168.1.50",
+            })
+            assert resp.status_code == 429
+
+    def test_booth_poll_endpoints_exempt(self):
+        app = FastAPI()
+        app.add_middleware(RateLimitMiddleware, fallback_limit=(1, 60))
+
+        @app.post("/api/pos/pending-print")
+        async def pending_print():
+            return {}
+
+        with patch("api.app.middleware.rate_limit.redis_client", _full_redis(99)):
+            client = TestClient(app)
+            for _ in range(5):
+                resp = client.post("/api/pos/pending-print", headers={"X-Real-IP": "192.168.1.81"})
+                assert resp.status_code == 200

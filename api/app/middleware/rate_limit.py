@@ -33,7 +33,16 @@ EXEMPT_PATHS = [
     "/metrics",
     "/docs",
     "/openapi.json",
+    # Booth bridge poll loops (API-key auth): ~90 req/min per booth on their
+    # own, which used up the per-IP budget of the POS browser on the same PC.
+    "/api/pos/pending-print",
+    "/api/pos/pending-open",
+    "/api/pos/heartbeat",
 ]
+
+# The server PC itself (server-hosted booth bridge, local POS/admin browser,
+# Nuxt SSR) all share one address; only the named limits apply to it.
+LOOPBACK = {"127.0.0.1", "::1"}
 
 
 class RateLimitMiddleware(BaseHTTPMiddleware):
@@ -70,6 +79,8 @@ class RateLimitMiddleware(BaseHTTPMiddleware):
 
         client_ip = self._get_client_ip(request)
         limit_key = self._match_limit(path)
+        if limit_key is None and client_ip in LOOPBACK:
+            return await call_next(request)
         max_requests, window = self.limits.get(limit_key, self.fallback_limit)
 
         # Build Redis key
@@ -106,7 +117,14 @@ class RateLimitMiddleware(BaseHTTPMiddleware):
         return response
 
     def _get_client_ip(self, request: Request) -> str:
-        """Extract client IP from request."""
+        """Extract client IP from request.
+
+        X-Real-IP first: nginx sets it to the socket address, so a client
+        cannot fake "127.0.0.1" the way it can prepend to X-Forwarded-For.
+        """
+        real_ip = request.headers.get("x-real-ip")
+        if real_ip:
+            return real_ip.strip()
         forwarded = request.headers.get("x-forwarded-for")
         if forwarded:
             return forwarded.split(",")[0].strip()
