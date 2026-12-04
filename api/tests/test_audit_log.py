@@ -79,7 +79,7 @@ class TestListAuditLogsRoute:
         )
 
         assert result.total >= 1
-        assert any(item.action == "LIST_ME" for item in result.items)
+        assert any(item["action"] == "LIST_ME" for item in result.items)
 
     @pytest.mark.asyncio
     async def test_list_honors_pagination_and_filter(self, db_session: AsyncSession):
@@ -95,4 +95,4 @@ class TestListAuditLogsRoute:
 
         assert len(page.items) == 2, "limit was ignored — pagination not wired through"
         assert page.total >= 3
-        assert all(item.action == "PAGED" for item in page.items)
+        assert all(item["action"] == "PAGED" for item in page.items)

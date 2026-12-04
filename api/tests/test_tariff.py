@@ -223,6 +223,21 @@ class TestProgressiveBlocks:
         assert self._fee(8 * 60 + 1) == 5000
         assert self._fee(20 * 60) == 7000  # capped
 
+    def test_daily_max_restarts_after_each_24h(self):
+        """Client rule: each full 24 h costs at most 7,000, then the clock restarts."""
+        entry = datetime(2026, 4, 25, 8, 0, 0)
+        config = TariffConfig(vehicle_types={"MOTOR": self.MOTOR})
+        fee = lambda h: calculate_tariff(entry, entry + timedelta(hours=h), "MOTOR", config)  # noqa: E731
+        assert [fee(h) for h in (20, 24, 25, 30, 40, 48)] == [7000, 7000, 10000, 10000, 14000, 14000]
+
+    def test_high_daily_max_never_overcharges(self):
+        """A maximum above the real 24 h price must not be charged per day."""
+        rate = VehicleTypeRate(hourly_rate=1000, daily_cap=50000, base_tariff=3000,
+                               tariff_mode="progressive", first_block_hours=6, step_hours=2,
+                               grace_period_minutes=0, overnight_mode="none")
+        # 24 h = 3,000 + 9 x 1,000 = 12,000; 30 h = 12,000 + 3,000
+        assert self._fee(30 * 60, rate) == 15000
+
     def test_one_hour_blocks_match_old_progressive(self):
         rate = VehicleTypeRate(hourly_rate=2000, daily_cap=0, base_tariff=5000,
                                tariff_mode="progressive", grace_period_minutes=0)

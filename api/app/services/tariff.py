@@ -84,6 +84,18 @@ def calculate_tariff(
     )
 
 
+def _time_fee(rate: VehicleTypeRate, minutes: float) -> int:
+    """Time-based fee before overnight surcharge and daily cap."""
+    if rate.tariff_mode == "progressive":
+        first = rate.base_tariff or rate.hourly_rate
+        extra = minutes - max(1, rate.first_block_hours) * MINUTES_PER_HOUR
+        step = max(1, rate.step_hours) * MINUTES_PER_HOUR
+        return first + (ceil(extra / step) if extra > 0 else 0) * rate.hourly_rate
+    # legacy "hourly": same rate per started hour
+    hours = max(1, ceil(minutes / MINUTES_PER_HOUR))
+    return hours * (rate.hourly_rate or rate.base_tariff)
+
+
 def _with_penalty(
     fee: int, rate: VehicleTypeRate, config: TariffConfig, is_lost_ticket: bool
 ) -> tuple[int, int]:
@@ -139,22 +151,22 @@ def calculate_tariff_parts(
     if not is_lost_ticket and duration_minutes <= grace:
         return 0, 0
 
-    # Round up to whole started hours (minimum 1 once past grace).
-    hours = max(1, ceil(duration_minutes / MINUTES_PER_HOUR))
-
-    # Base time fee.
     if rate.tariff_mode == "flat":
         fee = rate.base_tariff or rate.hourly_rate
         # One price per visit: no overnight surcharge, no daily cap.
         return _with_penalty(fee, rate, config, is_lost_ticket)
-    elif rate.tariff_mode == "progressive":
-        first = rate.base_tariff or rate.hourly_rate
-        extra = duration_minutes - max(1, rate.first_block_hours) * MINUTES_PER_HOUR
-        step = max(1, rate.step_hours) * MINUTES_PER_HOUR
-        fee = first + (ceil(extra / step) if extra > 0 else 0) * rate.hourly_rate
+
+    if rate.daily_cap > 0:
+        # Each full 24 h costs at most the maximum, then the clock restarts and
+        # the rest is charged from the first block again: a 30 h motor stay is
+        # 7,000 + 3,000, not 2 x 7,000 (client rule, 2026-12-05).
+        full_days = int(duration_minutes // MINUTES_PER_DAY)
+        rest = duration_minutes - full_days * MINUTES_PER_DAY
+        fee = full_days * min(_time_fee(rate, MINUTES_PER_DAY), rate.daily_cap)
+        if rest > 0:
+            fee += min(_time_fee(rate, rest), rate.daily_cap)
     else:
-        per_hour = rate.hourly_rate or rate.base_tariff
-        fee = hours * per_hour
+        fee = _time_fee(rate, duration_minutes)
 
     # Overnight surcharge.
     if rate.overnight_mode != "none" and rate.overnight_tariff > 0:
@@ -163,11 +175,6 @@ def calculate_tariff_parts(
         else:  # "midnight": count calendar-date boundaries crossed
             nights = max(0, (exit_time.date() - entry_time.date()).days)
         fee += nights * rate.overnight_tariff
-
-    # Per-day cap (applies per 24h block; 0 = no cap).
-    if rate.daily_cap > 0:
-        days = max(1, ceil(duration_minutes / MINUTES_PER_DAY))
-        fee = min(fee, days * rate.daily_cap)
 
     return _with_penalty(fee, rate, config, is_lost_ticket)
 
