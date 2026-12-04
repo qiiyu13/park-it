@@ -46,4 +46,20 @@ async def list_audit_logs(
         end = datetime.combine(date_to + timedelta(days=1), time.min, tzinfo=tz)
         query = query.where(AuditLog.created_at < end)
 
-    return await paginated_list(db, query, skip=pagination.skip, limit=pagination.limit)
+    page = await paginated_list(db, query, skip=pagination.skip, limit=pagination.limit)
+    # ORM rows are not JSON-serialisable; the list 500'd until the report used it.
+    page.items = [
+        {
+            "id": log.id,
+            "created_at": log.created_at,
+            "user_id": log.user_id,
+            "username": log.username,
+            "action": log.action,
+            "entity_type": log.entity_type,
+            "entity_id": log.entity_id,
+            "details": log.details,
+            "ip_address": log.ip_address,
+        }
+        for log in page.items
+    ]
+    return page

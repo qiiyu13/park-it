@@ -45,3 +45,24 @@ async def test_access_log_and_activity(db_session: AsyncSession):
 
     wb = openpyxl.load_workbook(io.BytesIO(ar.access_log_xlsx(everyone, "Log")))
     assert wb.active.max_row == 3 + 3
+
+
+async def test_audit_log_list_serialises(db_session: AsyncSession):
+    from httpx import ASGITransport, AsyncClient
+
+    from api.app.main import app
+    from api.app.middleware.auth import require_admin
+    from api.app.models import AuditLog
+    from api.database import get_db
+
+    db_session.add(AuditLog(username="petugasa", action="LOGIN", details={"ok": True}))
+    await db_session.commit()
+    app.dependency_overrides[get_db] = lambda: db_session
+    app.dependency_overrides[require_admin] = lambda: {"sub": "1", "role": "admin"}
+    try:
+        async with AsyncClient(transport=ASGITransport(app=app), base_url="http://test") as c:
+            resp = await c.get("/api/audit-logs", params={"limit": 5})
+    finally:
+        app.dependency_overrides.clear()
+    assert resp.status_code == 200
+    assert resp.json()["items"][0]["action"] == "LOGIN"
