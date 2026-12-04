@@ -175,8 +175,7 @@
               <td class="px-3 py-2"><Input v-model.number="item.max_daily_cap" type="number" min="0" class="h-8 text-right" /></td>
               <td class="px-3 py-2 text-center">
                 <select v-model="item.tariff_mode" class="h-8 rounded border border-border bg-background px-1 text-xs">
-                  <option value="flat">Tetap</option>
-                  <option value="hourly">Per jam</option>
+                  <option value="flat">Flat</option>
                   <option value="progressive">Progresif</option>
                 </select>
               </td>
@@ -718,21 +717,22 @@ function applyPreset(presetId) {
   form.tariff.items = preset.items.map((item, idx) => ({
     name: item.name,
     code: item.name.toUpperCase().slice(0, 4) + (idx > 0 ? String(idx) : ''),
+    // Presets read "first hour X, then Y per hour" = progresif.
     base_tariff: item.first_hour_rate,
     hourly_rate: item.per_hour_rate,
     max_daily_cap: item.daily_cap,
-    overnight_mode: 'midnight',
+    overnight_mode: 'none',
     overnight_tariff: 0,
     lost_ticket_penalty: 0,
-    tariff_mode: item.rate_type === 'progressive' ? 'progressive' : 'hourly',
+    tariff_mode: item.rate_type === 'flat' ? 'flat' : 'progressive',
   }))
 }
 
 function addTariffItem() {
   form.tariff.items.push({
     name: '', code: '', base_tariff: 0, hourly_rate: 0, max_daily_cap: 0,
-    overnight_mode: 'midnight', overnight_tariff: 0, lost_ticket_penalty: 0,
-    tariff_mode: 'hourly',
+    overnight_mode: 'none', overnight_tariff: 0, lost_ticket_penalty: 0,
+    tariff_mode: 'flat',
   })
 }
 
@@ -807,7 +807,7 @@ async function saveCurrentStep() {
             overnight_mode: item.overnight_mode,
             overnight_tariff: item.overnight_tariff,
             lost_ticket_penalty: item.lost_ticket_penalty,
-            tariff_mode: item.tariff_mode || 'hourly',
+            tariff_mode: item.tariff_mode || 'flat',
           }),
         }).catch((err) => {
           if (err.status !== 409) throw err

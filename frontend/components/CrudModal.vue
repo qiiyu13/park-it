@@ -19,9 +19,9 @@
             {{ group.title }}
           </legend>
 
-          <div v-for="field in group.items" :key="field.prop" class="space-y-2">
+          <div v-for="field in group.items.filter(isVisible)" :key="field.prop" class="space-y-2">
             <label class="text-sm font-medium text-foreground">
-              {{ field.label }}
+              {{ typeof field.label === 'function' ? field.label(formData) : field.label }}
               <span v-if="field.required" class="text-destructive">*</span>
             </label>
 
@@ -186,6 +186,11 @@ const groups = computed(() => {
 
 const flatFields = computed(() => groups.value.flatMap((g) => g.items))
 
+// field.showIf(formData) hides a field (and skips its validation) when false.
+function isVisible(field) {
+  return !field.showIf || field.showIf(formData)
+}
+
 const formData = reactive({})
 const errors = reactive({})
 const ipScanning = reactive({})
@@ -225,7 +230,7 @@ watch(
       Object.keys(errors).forEach((k) => delete errors[k])
       for (const field of flatFields.value) {
         formData[field.prop] =
-          props.initialData[field.prop] ?? (field.type === 'boolean' ? false : '')
+          props.initialData[field.prop] ?? field.default ?? (field.type === 'boolean' ? false : '')
       }
       if (props.initialData.id != null) {
         formData.id = props.initialData.id
@@ -244,11 +249,11 @@ function handleClose() {
 function validate() {
   let valid = true
   Object.keys(errors).forEach((k) => delete errors[k])
-  for (const field of flatFields.value) {
+  for (const field of flatFields.value.filter(isVisible)) {
     if (field.required) {
       const val = formData[field.prop]
       if (val === undefined || val === null || val === '') {
-        errors[field.prop] = `${field.label} wajib diisi`
+        errors[field.prop] = `${typeof field.label === 'function' ? field.label(formData) : field.label} wajib diisi`
         valid = false
       }
     }

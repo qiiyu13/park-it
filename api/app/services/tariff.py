@@ -10,9 +10,11 @@ Pricing model (per vehicle type):
 * ``base_tariff`` — flat charge for the first hour ("jam pertama").
 * ``hourly_rate`` — charge for each *subsequent* started hour.
 * ``tariff_mode`` — ``"flat"``: one fixed fee per visit (``base_tariff``, or
-  ``hourly_rate`` if that is 0). ``"hourly"``: ``hourly_rate`` per started hour
-  (``base_tariff`` is the fallback when ``hourly_rate`` is 0). ``"progressive"``:
-  first hour ``base_tariff``, every hour after that ``hourly_rate``.
+  ``hourly_rate`` if that is 0); overnight surcharge and daily cap do not
+  apply. ``"progressive"``: ``base_tariff`` covers the first
+  ``first_block_hours``, then ``hourly_rate`` per started ``step_hours``
+  (e.g. 3,000 up to 6 h, +1,000 per 2 h). ``"hourly"`` is legacy: the same
+  rate per started hour (= progressive with both rates equal, 1 h blocks).
 * ``grace_period_minutes`` on a rate overrides the config default (0 = no free
   period).
 * ``overnight_mode`` / ``overnight_tariff`` — ``"midnight"`` adds the surcharge
@@ -51,7 +53,9 @@ class VehicleTypeRate:
     overnight_mode: str = "none"  # "midnight" | "24h" | "none"
     overnight_tariff: int = 0  # Surcharge per night
     lost_ticket_penalty: int = 0  # Denda when the ticket is lost
-    tariff_mode: str = "hourly"  # "flat" | "hourly" | "progressive"
+    tariff_mode: str = "hourly"  # "flat" | "progressive" | legacy "hourly"
+    first_block_hours: int = 1  # progressive: hours covered by base_tariff
+    step_hours: int = 1  # progressive: hourly_rate charged per started block
     grace_period_minutes: int | None = None  # None = use TariffConfig default
 
 
@@ -78,6 +82,20 @@ def calculate_tariff(
             entry_time, exit_time, vehicle_type_code, config, is_lost_ticket=is_lost_ticket
         )
     )
+
+
+def _with_penalty(
+    fee: int, rate: VehicleTypeRate, config: TariffConfig, is_lost_ticket: bool
+) -> tuple[int, int]:
+    """(time fee, denda). Applied after the cap so the denda is never eroded by
+    it; minimum-fee mode reports only the top-up as denda."""
+    penalty = 0
+    if is_lost_ticket and rate.lost_ticket_penalty > 0:
+        if config.lost_ticket_penalty_added:
+            penalty = rate.lost_ticket_penalty
+        else:
+            penalty = max(0, rate.lost_ticket_penalty - fee)
+    return fee, penalty
 
 
 def calculate_tariff_parts(
@@ -127,9 +145,13 @@ def calculate_tariff_parts(
     # Base time fee.
     if rate.tariff_mode == "flat":
         fee = rate.base_tariff or rate.hourly_rate
+        # One price per visit: no overnight surcharge, no daily cap.
+        return _with_penalty(fee, rate, config, is_lost_ticket)
     elif rate.tariff_mode == "progressive":
-        first_hour = rate.base_tariff or rate.hourly_rate
-        fee = first_hour + max(0, hours - 1) * rate.hourly_rate
+        first = rate.base_tariff or rate.hourly_rate
+        extra = duration_minutes - max(1, rate.first_block_hours) * MINUTES_PER_HOUR
+        step = max(1, rate.step_hours) * MINUTES_PER_HOUR
+        fee = first + (ceil(extra / step) if extra > 0 else 0) * rate.hourly_rate
     else:
         per_hour = rate.hourly_rate or rate.base_tariff
         fee = hours * per_hour
@@ -147,16 +169,7 @@ def calculate_tariff_parts(
         days = max(1, ceil(duration_minutes / MINUTES_PER_DAY))
         fee = min(fee, days * rate.daily_cap)
 
-    # Lost-ticket denda — applied after the cap so it is never eroded by the
-    # per-day cap. Minimum-fee mode reports only the top-up as denda.
-    penalty = 0
-    if is_lost_ticket and rate.lost_ticket_penalty > 0:
-        if config.lost_ticket_penalty_added:
-            penalty = rate.lost_ticket_penalty
-        else:
-            penalty = max(0, rate.lost_ticket_penalty - fee)
-
-    return fee, penalty
+    return _with_penalty(fee, rate, config, is_lost_ticket)
 
 
 # Default configuration for development / first-time setup

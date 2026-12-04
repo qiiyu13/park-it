@@ -92,12 +92,10 @@ async def check_in(
             )
         shift_id = assignment.shift_id
     else:
+        # No shift master is fine: the session still records who was on duty
+        # from check-in to handover.
         active_shift = await get_current_shift(db)
-        if active_shift is None:
-            raise HTTPException(
-                status_code=status.HTTP_400_BAD_REQUEST, detail="Belum ada shift aktif untuk jam sekarang — buat master Shift dulu di Jadwal Shift → tab Shift, atau buat penugasan hari ini"
-            )
-        shift_id = active_shift.id
+        shift_id = active_shift.id if active_shift else None
 
     now = _now()
     session = WorkerSession(

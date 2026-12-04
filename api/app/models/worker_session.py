@@ -17,8 +17,9 @@ class WorkerSession(Base, IntPKMixin, TimestampMixin):
 
     __tablename__ = "worker_sessions"
 
-    shift_id: Mapped[int] = mapped_column(
-        BigInteger, ForeignKey("shifts.id"), nullable=False, index=True
+    # Nullable: sites without a shift master just record check-in/handover times.
+    shift_id: Mapped[int | None] = mapped_column(
+        BigInteger, ForeignKey("shifts.id"), nullable=True, index=True
     )
     # Nullable: substitutions may not have a pre-created assignment
     shift_assignment_id: Mapped[int | None] = mapped_column(
@@ -57,7 +58,7 @@ class WorkerSession(Base, IntPKMixin, TimestampMixin):
     )
 
     # Relationships
-    shift: Mapped["Shift"] = relationship("Shift", lazy="selectin")
+    shift: Mapped["Shift | None"] = relationship("Shift", lazy="selectin")
     shift_assignment: Mapped["ShiftAssignment | None"] = relationship(
         "ShiftAssignment", lazy="selectin"
     )

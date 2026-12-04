@@ -35,7 +35,7 @@ class EmoneyReport(BaseModel):
 class ShiftReportItem(BaseModel):
     """Single shift report item."""
 
-    shift_id: int
+    shift_id: int | None
     shift_name: str
     date: date
     operator_id: int | None

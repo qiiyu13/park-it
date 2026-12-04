@@ -31,17 +31,24 @@ class VehicleType(Base, IntPKMixin, TimestampMixin):
     # Overnight mode
     overnight_mode: Mapped[str] = mapped_column(
         String(20),
-        default="midnight",
+        default="none",
         nullable=False,
-    )  # midnight, 24h, none
+    )  # midnight, 24h, none (only used by progressive)
     overnight_tariff: Mapped[int] = mapped_column(
         Integer, default=0, nullable=False
     )
 
-    # Pricing mode: "flat" (one fixed fee per visit), "hourly" (same rate per
-    # started hour) or "progressive" (first hour base_tariff, then hourly_rate).
+    # Pricing mode: "flat" (one fixed fee per visit) or "progressive"
+    # (base_tariff for the first first_block_hours, then hourly_rate per
+    # started step_hours). Legacy "hourly" rows are folded into progressive.
     tariff_mode: Mapped[str] = mapped_column(
-        String(20), default="hourly", server_default="hourly", nullable=False
+        String(20), default="flat", server_default="hourly", nullable=False
+    )
+    first_block_hours: Mapped[int] = mapped_column(
+        Integer, default=1, server_default="1", nullable=False
+    )
+    step_hours: Mapped[int] = mapped_column(
+        Integer, default=1, server_default="1", nullable=False
     )
 
     # Stays at or under this many minutes are free (0 = pay from minute one).

@@ -5,7 +5,7 @@ from datetime import UTC, date, datetime, time
 
 import pytest
 from fastapi import HTTPException
-from sqlalchemy import select
+from sqlalchemy import select, update
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from api.app.models.gate import Gate
@@ -135,6 +135,15 @@ class TestCheckIn:
 
         session = await _check_in(db_session, gate, worker)
         assert session.status == "ACTIVE"
+
+    async def test_check_in_without_shift_master(self, db_session: AsyncSession):
+        """No shift covers now: still checks in, shift left empty (Romi 2026-12-03)."""
+        await db_session.execute(update(Shift).values(is_active=False))
+        worker = await _worker(db_session)
+        gate = await _gate(db_session)
+
+        session = await svc.check_in(db_session, gate_id=gate.id, worker_id=worker.id)
+        assert (session.status, session.shift_id) == ("ACTIVE", None)
 
     async def test_assignment_for_another_gate_rejected(
         self, db_session: AsyncSession

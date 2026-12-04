@@ -44,7 +44,7 @@ class WorkerSessionResponse(BaseModel):
     model_config = ConfigDict(from_attributes=True)
 
     id: int
-    shift_id: int
+    shift_id: int | None
     shift_assignment_id: int | None
     worker_id: int
     gate_id: int

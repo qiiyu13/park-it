@@ -1,6 +1,6 @@
 """Tests for tariff calculation engine."""
 
-from datetime import datetime
+from datetime import datetime, timedelta
 
 import pytest
 
@@ -198,3 +198,52 @@ class TestCalculateTariff:
             entry, exit_, "MOBIL", config, is_lost_ticket=True
         ) == (5000, 45000)
         assert calculate_tariff(entry, exit_, "MOBIL", config, is_lost_ticket=True) == 50000
+
+
+class TestProgressiveBlocks:
+    """Romi's example (2026-12-03): Motor 15 min free, up to 6 h 3,000,
+    +1,000 per started 2 h, max 7,000 per 24 h."""
+
+    MOTOR = VehicleTypeRate(
+        hourly_rate=1000, daily_cap=7000, base_tariff=3000, tariff_mode="progressive",
+        first_block_hours=6, step_hours=2, grace_period_minutes=15, overnight_mode="none",
+    )
+
+    def _fee(self, minutes: float, rate: VehicleTypeRate | None = None) -> int:
+        entry = datetime(2026, 4, 25, 8, 0, 0)
+        config = TariffConfig(vehicle_types={"MOTOR": rate or self.MOTOR})
+        return calculate_tariff(entry, entry + timedelta(minutes=minutes), "MOTOR", config)
+
+    def test_romi_motor_example(self):
+        assert self._fee(10) == 0
+        assert self._fee(20) == 3000
+        assert self._fee(6 * 60) == 3000
+        assert self._fee(6 * 60 + 1) == 4000
+        assert self._fee(8 * 60) == 4000
+        assert self._fee(8 * 60 + 1) == 5000
+        assert self._fee(20 * 60) == 7000  # capped
+
+    def test_one_hour_blocks_match_old_progressive(self):
+        rate = VehicleTypeRate(hourly_rate=2000, daily_cap=0, base_tariff=5000,
+                               tariff_mode="progressive", grace_period_minutes=0)
+        for minutes, fee in [(59, 5000), (60, 5000), (61, 7000), (121, 9000)]:
+            assert self._fee(minutes, rate) == fee
+
+    def test_legacy_hourly_equals_folded_progressive(self):
+        from api.app.schemas.vehicle_type import fold_hourly
+
+        legacy = {"tariff_mode": "hourly", "base_tariff": 5000, "hourly_rate": 2000}
+        folded = fold_hourly(legacy)
+        old = VehicleTypeRate(hourly_rate=2000, daily_cap=0, base_tariff=5000,
+                              tariff_mode="hourly", grace_period_minutes=0)
+        new = VehicleTypeRate(hourly_rate=folded["hourly_rate"], daily_cap=0,
+                              base_tariff=folded["base_tariff"], tariff_mode="progressive",
+                              grace_period_minutes=0)
+        for minutes in (1, 59, 60, 61, 121, 600):
+            assert self._fee(minutes, old) == self._fee(minutes, new)
+
+    def test_flat_ignores_overnight_and_cap(self):
+        rate = VehicleTypeRate(hourly_rate=0, daily_cap=1000, base_tariff=5000,
+                               tariff_mode="flat", overnight_mode="midnight",
+                               overnight_tariff=9000, grace_period_minutes=0)
+        assert self._fee(30 * 60, rate) == 5000

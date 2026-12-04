@@ -29,6 +29,7 @@ from api.app.models.gate import Gate
 from api.app.models.site_config import SiteConfig
 from api.app.models.user import User
 from api.app.models.vehicle_type import VehicleType
+from api.app.schemas.vehicle_type import fold_hourly
 from api.app.services.setup import delete_setup_token as _delete_setup_token
 from api.app.services.setup import mark_setup_complete
 from api.app.utils.password import hash_password
@@ -188,6 +189,7 @@ async def provision_quickstart(
     for item in preset:
         if item["code"] in existing_codes:
             continue
+        item = fold_hourly({"tariff_mode": "hourly", **item})
         db.add(
             VehicleType(
                 name=item["name"],
@@ -196,9 +198,11 @@ async def provision_quickstart(
                 hourly_rate=int(item.get("hourly_rate", 0)),
                 max_daily_cap=int(item.get("max_daily_cap", 0)),
                 lost_ticket_penalty=int(item.get("lost_ticket_penalty", 0)),
-                overnight_mode=str(item.get("overnight_mode", "midnight")),
+                overnight_mode=str(item.get("overnight_mode", "none")),
                 overnight_tariff=int(item.get("overnight_tariff", 0)),
-                tariff_mode=str(item.get("tariff_mode", "hourly")),
+                tariff_mode=str(item["tariff_mode"]),
+                first_block_hours=int(item.get("first_block_hours", 1)),
+                step_hours=int(item.get("step_hours", 1)),
                 grace_period_minutes=int(item.get("grace_period_minutes", 15)),
             )
         )

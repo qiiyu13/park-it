@@ -195,6 +195,8 @@ async def get_vehicle_type_tariff_config(
                 overnight_tariff=vt.overnight_tariff,
                 lost_ticket_penalty=vt.lost_ticket_penalty,
                 tariff_mode=vt.tariff_mode,
+                first_block_hours=vt.first_block_hours,
+                step_hours=vt.step_hours,
                 grace_period_minutes=vt.grace_period_minutes,
             )
         },

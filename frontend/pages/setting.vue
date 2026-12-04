@@ -212,35 +212,52 @@ const vehicleTypeModalVisible = ref(false)
 const vehicleTypeEditing = ref(false)
 const vehicleTypeForm = ref({})
 const TARIFF_MODES = [
-  { label: 'Tetap per kunjungan (flat)', value: 'flat' },
-  { label: 'Per jam (tiap jam sama)', value: 'hourly' },
-  { label: 'Jam pertama + jam berikutnya', value: 'progressive' },
+  { label: 'Flat', value: 'flat' },
+  { label: 'Progresif', value: 'progressive' },
 ]
-const TARIFF_MODE_LABEL = {
-  flat: 'Tetap per kunjungan',
-  hourly: 'Per jam',
-  progressive: 'Jam pertama + berikutnya',
-}
+// Legacy "hourly" rows are migrated to progressive; label them the same.
+const TARIFF_MODE_LABEL = { flat: 'Flat', progressive: 'Progresif', hourly: 'Progresif' }
+const isProgressive = (f) => f.tariff_mode !== 'flat'
 const vehicleTypeColumns = [
   { prop: 'name', label: 'Nama', sortable: true },
   { prop: 'code', label: 'Kode', width: 100, sortable: true },
-  { prop: 'base_tariff', label: 'Tarif Dasar', width: 120, formatter: (v) => formatCurrency(v) },
-  { prop: 'hourly_rate', label: 'Tarif/jam', width: 120, formatter: (v) => formatCurrency(v) },
-  { prop: 'max_daily_cap', label: 'Maks Harian', width: 120, formatter: (v) => formatCurrency(v) },
-  { prop: 'tariff_mode', label: 'Mode Tarif', width: 190, formatter: (v) => TARIFF_MODE_LABEL[v] || v },
-  { prop: 'grace_period_minutes', label: 'Gratis (menit)', width: 120 },
+  { prop: 'tariff_mode', label: 'Mode Tarif', width: 110, formatter: (v) => TARIFF_MODE_LABEL[v] || v },
+  { prop: 'grace_period_minutes', label: 'Gratis (menit)', width: 110 },
+  {
+    prop: 'base_tariff', label: 'Tarif', width: 150,
+    formatter: (v, row) => row.tariff_mode === 'flat'
+      ? formatCurrency(v)
+      : `${formatCurrency(v)} / ${row.first_block_hours || 1} jam`,
+  },
+  {
+    prop: 'hourly_rate', label: 'Berikutnya', width: 150,
+    formatter: (v, row) => row.tariff_mode === 'flat' ? '-' : `+${formatCurrency(v)} / ${row.step_hours || 1} jam`,
+  },
+  { prop: 'max_daily_cap', label: 'Maks 24 jam', width: 120, formatter: (v, row) => row.tariff_mode === 'flat' || !v ? '-' : formatCurrency(v) },
+  { prop: 'lost_ticket_penalty', label: 'Denda Hilang', width: 120, formatter: (v) => v ? formatCurrency(v) : '-' },
 ]
+// Mode and free minutes first (Romi, 2026-12-03); flat only needs one price,
+// the per-hour, daily max and overnight fields belong to progresif.
 const vehicleTypeFields = [
   { prop: 'name', label: 'Nama', type: 'text', required: true },
   { prop: 'code', label: 'Kode', type: 'text', required: true },
-  { prop: 'base_tariff', label: 'Tarif Dasar (IDR)', type: 'number', required: true },
-  { prop: 'hourly_rate', label: 'Tarif per Jam (IDR)', type: 'number', required: true },
-  { prop: 'max_daily_cap', label: 'Maksimal Harian (IDR)', type: 'number', required: true },
-  { prop: 'lost_ticket_penalty', label: 'Denda Tiket Hilang (IDR)', type: 'number' },
-  { prop: 'overnight_mode', label: 'Mode Malam', type: 'select', options: [{ label: 'Midnight', value: 'midnight' }, { label: '24 Jam', value: '24h' }, { label: 'Tidak Ada', value: 'none' }] },
-  { prop: 'overnight_tariff', label: 'Tarif Malam (IDR)', type: 'number' },
-  { prop: 'tariff_mode', label: 'Mode Tarif', type: 'select', options: TARIFF_MODES },
-  { prop: 'grace_period_minutes', label: 'Gratis Berapa Menit (0 = bayar dari awal)', type: 'number' },
+  { prop: 'tariff_mode', label: 'Mode Tarif', type: 'select', options: TARIFF_MODES, required: true, default: 'flat' },
+  { prop: 'grace_period_minutes', label: 'Gratis menit pertama (0 = bayar dari awal)', type: 'number', default: 15 },
+  { prop: 'base_tariff', label: (f) => isProgressive(f) ? 'Tarif awal (IDR)' : 'Tarif (IDR)', type: 'number', required: true, default: 0 },
+  { prop: 'first_block_hours', label: 'Tarif awal berlaku sampai (jam)', type: 'number', default: 1, showIf: isProgressive },
+  { prop: 'hourly_rate', label: 'Tarif berikutnya (IDR)', type: 'number', default: 0, showIf: isProgressive },
+  { prop: 'step_hours', label: 'Tarif berikutnya dihitung per (jam)', type: 'number', default: 1, showIf: isProgressive },
+  { prop: 'max_daily_cap', label: 'Maksimal per 24 jam (IDR, 0 = tanpa batas)', type: 'number', default: 0, showIf: isProgressive },
+  {
+    prop: 'overnight_mode', label: 'Tarif inap', type: 'select', default: 'none', showIf: isProgressive,
+    options: [
+      { label: 'Tidak ada', value: 'none' },
+      { label: 'Tiap lewat tengah malam', value: 'midnight' },
+      { label: 'Tiap 24 jam', value: '24h' },
+    ],
+  },
+  { prop: 'overnight_tariff', label: 'Tarif inap (IDR)', type: 'number', default: 0, showIf: (f) => isProgressive(f) && f.overnight_mode && f.overnight_mode !== 'none' },
+  { prop: 'lost_ticket_penalty', label: 'Denda Tiket Hilang (IDR)', type: 'number', default: 0 },
 ]
 
 const shifts = ref([])
