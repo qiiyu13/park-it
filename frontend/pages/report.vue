@@ -3,7 +3,7 @@
     <PageHeader title="Laporan" subtitle="Ringkasan transaksi dan settlement e-money." />
 
     <!-- Date filter (the revenue tab has its own month/year picker) -->
-    <div v-if="activeTab !== 'revenue'" class="mb-4 rounded-lg border border-border bg-surface p-4 shadow-brutal-sm">
+    <div v-if="!['revenue', 'members'].includes(activeTab)" class="mb-4 rounded-lg border border-border bg-surface p-4 shadow-brutal-sm">
       <div class="mb-3 flex gap-2">
         <Button size="sm" variant="outline" @click="setToday">Hari Ini</Button>
         <Button size="sm" variant="outline" @click="setThisWeek">Minggu Ini</Button>
@@ -110,6 +110,13 @@
       />
     </div>
 
+    <!-- Compass Laporan menu: gate activity, access/guest/member logs with photos,
+         member list, general log -->
+    <ReportGateActivity v-if="activeTab === 'activity'" :date-from="dateFrom" :date-to="dateTo" :reload-key="reloadKey" />
+    <ReportAccessLog v-if="activeTab === 'access'" :date-from="dateFrom" :date-to="dateTo" :reload-key="reloadKey" />
+    <ReportMemberList v-if="activeTab === 'members'" />
+    <ReportGeneralLog v-if="activeTab === 'general'" :date-from="dateFrom" :date-to="dateTo" :reload-key="reloadKey" />
+
     <!-- Revenue: units and takings per day x shift x vehicle type, yearly recap + tax -->
     <ReportRevenueReport v-if="activeTab === 'revenue'" />
 
@@ -141,14 +148,20 @@ const { formatCurrency } = useFormatters()
 
 const tabs = [
   { key: 'summary', label: 'Ringkasan' },
-  { key: 'shift', label: 'Per Shift' },
+  { key: 'activity', label: 'Aktivitas Pintu' },
+  { key: 'access', label: 'Log Akses' },
   { key: 'exit-gate', label: 'Per Pos Keluar' },
-  { key: 'lost', label: 'Karcis Hilang' },
+  { key: 'shift', label: 'Per Shift' },
   { key: 'revenue', label: 'Pendapatan' },
+  { key: 'lost', label: 'Karcis Hilang' },
+  { key: 'members', label: 'Daftar Member' },
+  { key: 'general', label: 'General Log' },
   { key: 'emoney', label: 'E-Money' },
 ]
 
 const activeTab = ref('summary')
+// Bumped by "Tampilkan" so the tab components reload with the new dates.
+const reloadKey = ref(0)
 const loading = ref(false)
 
 // Calendar day in the browser's timezone; toISOString() is UTC and gave
@@ -256,6 +269,7 @@ onMounted(async () => {
 
 async function loadReports() {
   if (!dateFrom.value || !dateTo.value) return
+  reloadKey.value++
   loading.value = true
   try {
     const qs = new URLSearchParams({ date_from: dateFrom.value, date_to: dateTo.value })

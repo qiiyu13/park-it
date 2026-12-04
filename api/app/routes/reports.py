@@ -17,7 +17,7 @@ from api.app.models.site_config import SiteConfig
 from api.app.models.user import User
 from api.app.models.vehicle_type import VehicleType
 from api.app.schemas.report import EmoneyReport, ShiftReport, ShiftReportItem, SummaryReport
-from api.app.services import revenue_report
+from api.app.services import access_report, revenue_report
 from api.app.services.report_export import (
     export_summary_csv,
     export_summary_pdf,
@@ -221,8 +221,9 @@ async def get_shift_report(
         func.sum(
             case((ParkingTransaction.status == "COMPLETED", 1), else_=0)
         ).label("completed_transactions"),
-    ).select_from(Shift).join(
-        ParkingTransaction, ParkingTransaction.shift_id == Shift.id
+    ).select_from(ParkingTransaction).outerjoin(
+        # Outer join: sites without a shift master still get their takings.
+        Shift, ParkingTransaction.shift_id == Shift.id
     ).outerjoin(
         User, User.id == ParkingTransaction.operator_id
     ).where(
@@ -248,7 +249,7 @@ async def get_shift_report(
     for row in rows:
         item = ShiftReportItem(
             shift_id=row.shift_id,
-            shift_name=row.shift_name,
+            shift_name=row.shift_name or "Tanpa shift",
             date=row.date,
             operator_id=row.operator_id,
             operator_name=row.operator_name,
@@ -555,3 +556,52 @@ async def export_revenue_yearly(
     report = await revenue_report.yearly_report(db, year)
     content = revenue_report.yearly_xlsx(report, await _site_name(db))
     return _xlsx(content, f"Pendapatan_Tahunan_{year}.xlsx")
+
+
+@router.get("/access-log")
+async def get_access_log(
+    date_from: date = Query(...),
+    date_to: date = Query(...),
+    gate_id: int | None = Query(None),
+    kind: str = Query("all", pattern="^(all|guest|member)$"),
+    skip: int = Query(0, ge=0),
+    limit: int = Query(50, ge=1, le=500),
+    db: AsyncSession = Depends(get_db),
+    current_user: dict = Depends(require_admin),
+) -> dict:
+    """Every pass through a gate (Compass Log Akses Pintu / Log Tamu / Log Member / Foto)."""
+    start, end = _local_bounds(date_from, date_to)
+    return await access_report.access_log(
+        db, start, end, gate_id=gate_id, kind=kind, skip=skip, limit=limit
+    )
+
+
+@router.get("/access-log/export")
+async def export_access_log(
+    date_from: date = Query(...),
+    date_to: date = Query(...),
+    gate_id: int | None = Query(None),
+    kind: str = Query("all", pattern="^(all|guest|member)$"),
+    db: AsyncSession = Depends(get_db),
+    current_user: dict = Depends(require_admin),
+) -> Response:
+    start, end = _local_bounds(date_from, date_to)
+    # ponytail: capped at 20k rows; split the period if a site ever needs more.
+    report = await access_report.access_log(
+        db, start, end, gate_id=gate_id, kind=kind, limit=20000
+    )
+    label = {"all": "Semua", "guest": "Tamu", "member": "Member"}[kind]
+    title = f"LOG AKSES {label.upper()} — {date_from:%d/%m/%Y} s/d {date_to:%d/%m/%Y}"
+    return _xlsx(access_report.access_log_xlsx(report, title), f"Log_Akses_{label}_{date_from}_{date_to}.xlsx")
+
+
+@router.get("/gate-activity")
+async def get_gate_activity(
+    date_from: date = Query(...),
+    date_to: date = Query(...),
+    db: AsyncSession = Depends(get_db),
+    current_user: dict = Depends(require_admin),
+) -> dict:
+    """Vehicles per gate, guest vs member (Compass Laporan Aktivitas Akses Pintu)."""
+    start, end = _local_bounds(date_from, date_to)
+    return await access_report.gate_activity(db, start, end)
