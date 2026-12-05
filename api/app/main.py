@@ -89,6 +89,14 @@ async def lifespan(app: FastAPI):
                 "pos",
             ),
             (
+                "pos_login_per_worker",
+                "false",
+                "bool",
+                "Login POS per petugas (seperti Compass)",
+                "Aktif: tiap petugas login ke POS dengan akunnya sendiri, shift mulai otomatis; tombol Keluar menutup shift dan mencetak slip. Mati: satu akun POS, petugas pilih nama dan serah terima.",
+                "pos",
+            ),
+            (
                 "pos_auto_print_receipt",
                 "true",
                 "bool",

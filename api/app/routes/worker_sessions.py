@@ -13,6 +13,7 @@ from api.app.schemas.worker_session import (
     ConfirmIncomingRequest,
     ConfirmOutgoingRequest,
     ForceLeaveRequest,
+    LoginStartRequest,
     WorkerSessionResponse,
 )
 from api.app.services import worker_session as svc
@@ -72,6 +73,35 @@ async def get_session_summary(
     if session is None:
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Session not found")
     return await svc.session_summary(db, session)
+
+
+def _user_id(current_user: dict) -> int:
+    try:
+        return int(current_user["sub"])
+    except (KeyError, TypeError, ValueError):
+        raise HTTPException(status_code=status.HTTP_401_UNAUTHORIZED, detail="Login dulu") from None
+
+
+@router.post("/login-start", response_model=WorkerSessionResponse)
+async def login_start(
+    data: LoginStartRequest,
+    db: AsyncSession = Depends(get_db),
+    current_user: dict = Depends(require_operator),
+) -> WorkerSessionResponse:
+    """Per-worker login mode: the logged-in user starts (or resumes) the shift."""
+    session = await svc.start_for_login(db, gate_id=data.gate_id, user_id=_user_id(current_user))
+    return WorkerSessionResponse.model_validate(session)
+
+
+@router.post("/{session_id}/logout-close", response_model=WorkerSessionResponse)
+async def logout_close(
+    session_id: int,
+    db: AsyncSession = Depends(get_db),
+    current_user: dict = Depends(require_operator),
+) -> WorkerSessionResponse:
+    """Per-worker login mode: Keluar closes the shift and prints the slip."""
+    session = await svc.close_by_logout(db, session_id, _user_id(current_user))
+    return WorkerSessionResponse.model_validate(session)
 
 
 @router.post("/check-in", response_model=WorkerSessionResponse, status_code=status.HTTP_201_CREATED)

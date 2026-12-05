@@ -281,3 +281,35 @@ class TestForceLeave:
                 db_session, session_id=session.id, reason="x"
             )
         assert exc.value.status_code == 409
+
+
+class TestPerWorkerLogin:
+    """Compass-style mode: POS login starts the shift, Keluar closes it."""
+
+    async def test_login_starts_and_reload_resumes(self, db_session: AsyncSession):
+        worker = await _worker(db_session)
+        gate = await _gate(db_session)
+        first = await svc.start_for_login(db_session, gate.id, worker.id)
+        again = await svc.start_for_login(db_session, gate.id, worker.id)
+        assert first.status == "ACTIVE" and again.id == first.id
+
+    async def test_next_login_closes_forgotten_session(self, db_session: AsyncSession):
+        a, b = await _worker(db_session), await _worker(db_session)
+        gate = await _gate(db_session)
+        old = await svc.start_for_login(db_session, gate.id, a.id)
+        new = await svc.start_for_login(db_session, gate.id, b.id)
+        await db_session.refresh(old)
+        assert (old.status, old.end_type) == ("COMPLETED", "AUTO_CLOSE")
+        assert old.outgoing_confirmed_at is not None
+        assert (new.worker_id, new.status) == (b.id, "ACTIVE")
+
+    async def test_keluar_closes_only_own_shift(self, db_session: AsyncSession):
+        a, b = await _worker(db_session), await _worker(db_session)
+        gate = await _gate(db_session)
+        session = await svc.start_for_login(db_session, gate.id, a.id)
+        with pytest.raises(HTTPException) as exc:
+            await svc.close_by_logout(db_session, session.id, b.id)
+        assert exc.value.status_code == 403
+        closed = await svc.close_by_logout(db_session, session.id, a.id)
+        assert (closed.status, closed.end_type) == ("COMPLETED", "LOGOUT")
+        assert (await svc.close_by_logout(db_session, session.id, a.id)).status == "COMPLETED"

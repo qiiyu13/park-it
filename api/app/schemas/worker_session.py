@@ -17,6 +17,12 @@ class CheckInRequest(BaseModel):
     original_worker_id: int | None = None
 
 
+class LoginStartRequest(BaseModel):
+    """Per-worker login mode: the logged-in user takes this gate."""
+
+    gate_id: int
+
+
 class ConfirmOutgoingRequest(BaseModel):
     """Outgoing worker confirms they are leaving — step 1 of Option B handover."""
 

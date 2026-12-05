@@ -349,3 +349,56 @@ async def force_leave(
         gate_id=session.gate_id,
     )
     return session
+
+
+# ---------------------------------------------------------------------------
+# Per-worker login mode (Compass style): POS login = shift start, Keluar =
+# shift close with the slip. Setting pos_login_per_worker.
+# ---------------------------------------------------------------------------
+
+
+async def _close(db: AsyncSession, session: WorkerSession, end_type: str, reason: str | None) -> None:
+    now = _now()
+    session.outgoing_confirmed_at = session.outgoing_confirmed_at or now
+    session.ended_at = now
+    session.status = "COMPLETED"
+    session.end_type = end_type
+    session.end_reason = reason
+
+
+async def start_for_login(db: AsyncSession, gate_id: int, user_id: int) -> WorkerSession:
+    """The logged-in user takes the booth.
+
+    Their own open session is returned as is (page reload). A session left
+    open by someone who never pressed Keluar is closed first, with its slip,
+    so their takings stay on their own report.
+    """
+    existing = await _get_active_session(db, gate_id)
+    if existing is not None and existing.worker_id == user_id and existing.status == "ACTIVE":
+        return existing
+    if existing is not None:
+        await _close(db, existing, "AUTO_CLOSE", "petugas berikutnya login tanpa Keluar")
+        await db.commit()
+        await enqueue_shift_slip(db, existing)
+        logger.info("worker_session_auto_closed", session_id=existing.id, gate_id=gate_id)
+    return await check_in(db, gate_id=gate_id, worker_id=user_id)
+
+
+async def close_by_logout(db: AsyncSession, session_id: int, user_id: int) -> WorkerSession:
+    """Keluar at the POS: end the shift and print the closing slip."""
+    session = await db.get(WorkerSession, session_id)
+    if session is None:
+        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Session not found")
+    if session.status == "COMPLETED":
+        return session  # double click / retry
+    if session.worker_id != user_id:
+        raise HTTPException(
+            status_code=status.HTTP_403_FORBIDDEN,
+            detail="Shift ini milik petugas lain — login sebagai petugas tersebut untuk menutupnya",
+        )
+    await _close(db, session, "LOGOUT", None)
+    await db.commit()
+    await db.refresh(session)
+    await enqueue_shift_slip(db, session)
+    logger.info("worker_session_closed_by_logout", session_id=session.id)
+    return session
