@@ -277,7 +277,8 @@ const shiftFields = [
   { prop: 'code', label: 'Kode', type: 'text', required: true },
   { prop: 'start_time', label: 'Waktu Mulai', type: 'time', required: true },
   { prop: 'end_time', label: 'Waktu Selesai', type: 'time', required: true },
-  { prop: 'is_active', label: 'Aktif', type: 'boolean' },
+  // On by default: a new shift that silently saved inactive left the site on "Tanpa shift".
+  { prop: 'is_active', label: 'Aktif', type: 'boolean', default: true },
   { prop: 'description', label: 'Keterangan', type: 'textarea' },
 ]
 

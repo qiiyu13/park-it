@@ -45,7 +45,7 @@ const memberFields = computed(() => [
     type: 'select',
     options: vehicleTypes.value.map((vt) => ({ label: vt.name, value: vt.id })),
   },
-  { prop: 'is_active', label: 'Aktif', type: 'boolean' },
+  { prop: 'is_active', label: 'Aktif', type: 'boolean', default: true },
   { prop: 'valid_from', label: 'Berlaku Dari', type: 'date' },
   { prop: 'valid_until', label: 'Berlaku Sampai', type: 'date' },
   { prop: 'notes', label: 'Catatan', type: 'textarea' },
