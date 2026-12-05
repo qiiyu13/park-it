@@ -1,45 +1,22 @@
 <template>
-  <div class="flex h-full flex-col items-center justify-center gap-6 p-6">
-    <!-- Change amount (if applicable) -->
-    <div v-if="changeAmount > 0" class="text-center space-y-1">
-      <div class="text-sm font-medium text-muted-foreground">Kembalian</div>
-      <div class="text-5xl font-semibold text-foreground tabular-nums">{{ formattedChange }}</div>
-    </div>
-
-    <!-- Plate reminder -->
-    <div v-if="plateNumber" class="text-center">
-      <div class="font-mono text-2xl font-semibold text-muted-foreground tracking-wider">{{ plateNumber }}</div>
-    </div>
-
-    <!-- Giant green button -->
+  <section class="rounded-xl border border-success/40 bg-surface p-4 lg:p-6" aria-labelledby="pos-change-label">
+    <h2 id="pos-change-label" class="text-sm font-medium text-muted-foreground">Kembalian</h2>
+    <p class="mt-1 font-mono text-4xl font-semibold tabular-nums">{{ formatCurrency(changeAmount) }}</p>
     <button
-      class="h-40 w-full max-w-md rounded-xl bg-success text-3xl font-semibold text-on-solid shadow-brutal transition-[filter] duration-150 hover:brightness-95"
+      type="button"
+      class="mt-4 flex min-h-14 w-full items-center justify-between gap-4 rounded-lg bg-success px-4 text-lg font-semibold text-on-solid hover:brightness-95"
       @click="$emit('open-gate')"
     >
-      Buka Palang
+      Buka palang
+      <kbd class="rounded-md border border-current px-2 py-1 font-mono text-sm">Space</kbd>
     </button>
-
-    <!-- Space key hint -->
-    <div class="text-sm font-medium text-muted-foreground">
-      Tekan
-      <kbd class="pos-key mx-1">Space</kbd>
-      untuk buka palang
-    </div>
-  </div>
+  </section>
 </template>
 
 <script setup>
-import { computed } from 'vue'
 import { useFormatters } from '~/composables/useFormatters'
 
-const props = defineProps({
-  changeAmount: { type: Number, default: 0 },
-  plateNumber: { type: String, default: '' },
-})
-
+defineProps({ changeAmount: { type: Number, default: 0 } })
 defineEmits(['open-gate'])
-
 const { formatCurrency } = useFormatters()
-
-const formattedChange = computed(() => formatCurrency(props.changeAmount))
 </script>

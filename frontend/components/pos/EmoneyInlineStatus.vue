@@ -10,7 +10,7 @@
     </div>
 
     <!-- State-specific content -->
-    <div class="space-y-2">
+    <div class="space-y-2" role="status">
       <!-- Waiting for card -->
       <div v-if="emoneyState === 'IDLE' && hasCardNumber" class="text-center py-1">
         <div class="text-sm font-medium text-muted-foreground">Tekan tombol E-Money untuk mulai</div>
@@ -19,15 +19,14 @@
       <!-- Processing -->
       <div v-if="emoneyState === 'PROCESSING'" class="text-center py-1">
         <div class="flex items-center justify-center gap-2">
-          <span class="h-3 w-3 rounded-full bg-warning animate-pulse" />
-          <span class="text-sm font-semibold text-warning">Memproses pembayaran...</span>
+          <span class="text-base font-semibold text-foreground">Tempel dan tahan kartu</span>
         </div>
-        <div class="mt-1 text-xs font-medium text-muted-foreground">Jangan geser kartu</div>
+        <div class="mt-1 text-xs font-medium text-muted-foreground">Tahan di pembaca sampai hasil pembayaran muncul.</div>
       </div>
 
       <!-- Success -->
       <div v-if="emoneyState === 'SUCCESS'" class="text-center py-1">
-        <div class="text-base font-semibold text-success">Pembayaran Berhasil</div>
+        <div class="text-base font-semibold text-success">Pembayaran diterima</div>
         <div v-if="balance != null" class="mt-1">
           <span class="text-xs font-medium text-muted-foreground">Saldo tersisa: </span>
           <span class="font-mono text-base font-semibold text-foreground">{{ formattedBalance }}</span>

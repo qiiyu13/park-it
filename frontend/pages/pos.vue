@@ -5,6 +5,7 @@
         <PosStatusBar
           class="flex-1 min-w-0"
           :booth-connected="gateStore.boothConnected"
+          :emoney-enabled="emoneyEnabled"
           :hardware-status="hardwareStatus"
           :down-entry-gates="downEntryGates"
         />
@@ -12,34 +13,25 @@
         <PosWorkerBadge
           :worker="workerSessionStore.currentWorker"
           :session-status="workerSessionStore.sessionStatus"
+          :action-label="perWorkerLogin ? 'Tutup shift' : 'Serah terima'"
           @click="onWorkerBadgeClick"
         />
       </div>
     </template>
 
-    <!-- Blocking registration error: never guess which lane this PC owns. -->
-    <div
-      v-if="posRegistrationError"
-      class="fixed inset-0 z-40 flex items-center justify-center bg-background/95 p-6"
-    >
-      <div class="w-full max-w-lg rounded-xl border border-border bg-surface p-6 shadow-brutal-lg">
-        <div class="text-xs font-semibold text-destructive">
-          POS Tidak Terdaftar
-        </div>
-        <h1 class="mt-2 text-2xl font-semibold tracking-tight">
+    <PosDialog :open="!!posRegistrationError" blocking aria-labelledby="pos-registration-title" class="max-w-lg">
+      <div v-if="posRegistrationError">
+        <p class="text-sm font-semibold text-destructive">POS Tidak Terdaftar</p>
+        <h1 id="pos-registration-title" class="mt-2 text-2xl font-semibold" tabindex="-1" autofocus>
           Komputer ini belum terhubung ke booth
         </h1>
-        <p class="mt-3 text-sm text-muted-foreground">
-          {{ posRegistrationError }}
-        </p>
-        <div class="mt-5 flex gap-3">
-          <Button variant="outline" @click="navigateTo('/')">
-            Kembali ke Dashboard
-          </Button>
-          <Button @click="reloadPage">Coba Lagi</Button>
+        <p class="mt-3 text-sm text-muted-foreground">{{ posRegistrationError }}</p>
+        <div class="mt-5 flex flex-wrap gap-3">
+          <Button variant="outline" @click="navigateTo('/')">Kembali ke Dashboard</Button>
+          <Button @click="reloadPage">Coba lagi</Button>
         </div>
       </div>
-    </div>
+    </PosDialog>
 
     <!-- Help button at an entry gate: blinking red banner on every POS, as in
          Compass. It sits in the empty middle of the top bar so it never covers
@@ -54,7 +46,7 @@
         :key="call.id"
         class="pointer-events-auto flex w-full max-w-xl items-center justify-between gap-3 rounded-md bg-destructive px-3 py-1.5 text-white shadow-lg"
       >
-        <span class="animate-pulse truncate text-base font-bold tracking-tight">
+        <span class="truncate text-base font-bold tracking-tight">
           {{ call.gate_name || call.gate_code }} MEMBUTUHKAN BANTUAN
         </span>
         <Button size="sm" variant="outline" class="shrink-0 bg-surface text-foreground" @click="resolveHelpCall(call)">
@@ -64,33 +56,8 @@
     </div>
 
     <!-- Main: State-driven single-column layout -->
-    <div :class="['h-full overflow-hidden', timeoutBorderClass]">
-      <!-- GATE_OPEN: awaiting gate open after payment -->
-      <PosGateOpenView
-        v-if="viewState === 'GATE_OPEN'"
-        :change-amount="gateStore.changeAmount"
-        :plate-number="gateStore.currentTransaction?.plate_number || ''"
-        @open-gate="openGateAction"
-      />
-
-      <!-- ERROR: timeout or e-money errors -->
-      <PosErrorView
-        v-else-if="viewState === 'ERROR'"
-        :payment-state="gateStore.paymentState"
-        :emoney-state="gateStore.emoneyPaymentState"
-        :waiting-seconds="gateStore.waitingSeconds"
-        :plate-number="gateStore.currentTransaction?.plate_number || ''"
-        @manual-open="openGateAction"
-        @vehicle-left="vehicleLeftAction"
-        @pay-cash="payCash"
-        @pay-rfid="showRfidDialog = true"
-        @retry-emoney="retryEmoney"
-        @cancel-correction="cancelCorrection"
-      />
-
-      <!-- UNIFIED: consistent layout for both IDLE and ACTIVE states -->
+    <div class="h-full overflow-hidden">
       <PosUnifiedView
-        v-else
         :transaction="gateStore.currentTransaction"
         :cameras="gatecameras"
         :duration-seconds="gateStore.durationSeconds"
@@ -102,6 +69,9 @@
         :timeout-seconds="timeoutSeconds"
         :can-pay-cash="gateStore.canPayCash"
         :can-pay-emoney="gateStore.canPayEmoney"
+        :can-pay-rfid="gateStore.canPayRfid"
+        :cash-auto-open="cashAutoOpen"
+        :stage-label="stageLabel"
         :card-info="emoneyCardInfo"
         :balance="emoneyBalance"
         :awaiting-gate-open="gateStore.awaitingGateOpen"
@@ -111,12 +81,11 @@
         :entry-snapshot-url="entrySnapshotUrl"
         :active-vehicle-type-id="activeVehicleTypeId"
         :active-tariff="displayTariff"
-        :shift-name="posSession.shiftName"
         :transaction-count="posSession.transactionCount"
         :cash-collected="posSession.cashCollected"
         :last-entry="lastEntry"
         @barcode-lookup="onBarcodeLookup"
-        @plate-lookup="onPlateLookup"
+        @lost-ticket="requestLostTicket"
         @plate-entered="onPlateEntered"
         @pay-cash="payCash"
         @pay-emoney="startEmoneyPayment"
@@ -125,27 +94,44 @@
         @update:vehicle-type-id="onVehicleTypeChange"
         :show-plate="showPlate"
         :plate-prefix="platePrefix"
-        :lane-vehicle-type-name="laneVehicleTypeName"
         :fallback-plate="pendingPlate"
-        @manual-open="requestManualOpen"
-        @reprint-receipt="reprintReceipt"
-        @gate-open="onIdleGateOpen"
-      />
+        @pay-rfid="showRfidDialog = true"
+      >
+        <template v-if="viewState !== 'UNIFIED'" #actions>
+          <PosGateOpenView
+            v-if="viewState === 'GATE_OPEN'"
+            :change-amount="gateStore.changeAmount"
+            @open-gate="openGateAction"
+          />
+          <PosErrorView
+            v-else
+            :payment-state="gateStore.paymentState"
+            :emoney-state="gateStore.emoneyPaymentState"
+            :waiting-seconds="gateStore.waitingSeconds"
+            :can-pay-rfid="gateStore.canPayRfid"
+            :is-processing="isPaymentProcessing"
+            @manual-open="openGateAction"
+            @vehicle-left="vehicleLeftAction"
+            @pay-cash="payCash"
+            @pay-rfid="showRfidDialog = true"
+            @retry-emoney="retryEmoney"
+            @cancel-correction="cancelCorrection"
+          />
+        </template>
+      </PosUnifiedView>
     </div>
 
     <template #action-bar>
       <PosQuickActionBar
-        :payment-state="gateStore.paymentState"
-        :emoney-state="gateStore.emoneyPaymentState"
         :awaiting-gate-open="gateStore.awaitingGateOpen"
-        :can-pay-cash="gateStore.canPayCash"
-        :can-pay-emoney="gateStore.canPayEmoney"
+        :can-pay-cash="canChoosePaymentMethod && gateStore.canPayCash"
+        :can-pay-emoney="canChoosePaymentMethod && gateStore.canPayEmoney"
+        :can-pay-rfid="canChoosePaymentMethod && gateStore.canPayRfid"
+        :vehicle-shortcut="vehicleShortcut"
+        :cash-auto-open="cashAutoOpen"
         :gate-name="selectedGate?.name || ''"
         :shift-name="posSession.shiftName"
-        :is-mixed-lane="isMixedLane"
         :emoney-enabled="emoneyEnabled"
-        :entry-snapshot-url="entrySnapshotUrl"
-        :active-vehicle-type-name="activeVehicleTypeName"
         @manual-open="requestManualOpen"
         @reprint-receipt="reprintReceipt"
       />
@@ -160,6 +146,25 @@
       :is-loading="workerSessionStore.isLoading"
       @check-in="onCheckIn"
     />
+
+    <!-- Per-worker login mode: Keluar closes the shift (Compass "Tutup & Print Laporan") -->
+    <PosDialog :open="showCloseShift" aria-labelledby="close-shift-title" class="max-w-md" @close="showCloseShift = false">
+      <p class="text-sm font-semibold text-muted-foreground">Keluar</p>
+      <h2 id="close-shift-title" class="mt-1 text-2xl font-semibold">Tutup shift {{ workerSessionStore.currentWorker?.full_name || '' }}?</h2>
+      <div class="mt-4 space-y-1 text-sm">
+        <template v-if="closeSummary">
+          <div class="flex justify-between"><span>Transaksi</span><span class="tabular-nums">{{ closeSummary.total_count }}</span></div>
+          <div class="flex justify-between"><span>Total penerimaan</span><span class="tabular-nums">Rp {{ Number(closeSummary.total_amount || 0).toLocaleString('id-ID') }}</span></div>
+          <div class="flex justify-between font-semibold"><span>Uang tunai diserahkan</span><span class="tabular-nums">Rp {{ Number(closeSummary.cash_amount || 0).toLocaleString('id-ID') }}</span></div>
+        </template>
+        <p v-else class="text-muted-foreground">Menghitung penerimaan…</p>
+      </div>
+      <p class="mt-3 text-xs text-muted-foreground">Slip laporan penerimaan dicetak, lalu POS kembali ke halaman login untuk petugas berikutnya.</p>
+      <div class="mt-5 flex justify-end gap-2">
+        <Button variant="outline" @click="showCloseShift = false">Batal</Button>
+        <Button :disabled="closingShift" @click="closeShiftAndLogout">{{ closingShift ? 'Menutup…' : 'Tutup Shift & Keluar' }}</Button>
+      </div>
+    </PosDialog>
 
     <!-- Worker Handover -->
     <PosWorkerHandoverDialog
@@ -181,6 +186,7 @@
     <PosCashDialog
       v-model:open="showCashDialog"
       :tariff="currentTariff"
+      :cash-auto-open="cashAutoOpen"
       @confirm="confirmCashPayment"
     />
 
@@ -215,6 +221,7 @@
 <script setup>
 import { ref, computed, watch, nextTick, onMounted, onBeforeUnmount } from 'vue'
 import { Button } from '~/components/ui/button'
+import PosDialog from '~/components/pos/PosDialog.vue'
 import { useKeyboard } from '~/composables/useKeyboard'
 import { useFormatters } from '~/composables/useFormatters'
 
@@ -281,6 +288,7 @@ onMounted(() => {
   helpTimer = setInterval(pollHelpCalls, 3_000)
 })
 onBeforeUnmount(() => {
+  kioskBeforeLogout.value = null
   if (entryGateTimer) clearInterval(entryGateTimer)
   if (helpTimer) clearInterval(helpTimer)
 })
@@ -304,8 +312,61 @@ let shiftEndTimer = null
 
 // Stays mounted while check-in is in flight so a failure can show in the dialog.
 const showCheckInDialog = computed(() =>
-  !!selectedGate.value && !workerSessionStore.activeSession
+  !perWorkerLogin.value && !!selectedGate.value && !workerSessionStore.activeSession
 )
+
+// Setting pos_login_per_worker (Compass style): each worker logs into the POS
+// with their own account, the shift starts on login and Keluar closes it.
+const perWorkerLogin = computed(() =>
+  String(websiteStore.getSetting('pos_login_per_worker', 'false')).toLowerCase() === 'true'
+)
+const authStore = useAuthStore()
+const showCloseShift = ref(false)
+const closeSummary = ref(null)
+const closingShift = ref(false)
+
+async function ensureOwnShift() {
+  const gateId = selectedGate.value?.id
+  const me = authStore.user?.id
+  if (!perWorkerLogin.value || !gateId || !me) return
+  const s = workerSessionStore.activeSession
+  if (s && s.worker_id === me && s.status === 'ACTIVE') return
+  try {
+    await workerSessionStore.loginStart(gateId)
+    toast.success(`Selamat bertugas, ${workerSessionStore.currentWorker?.full_name || authStore.user?.username || ''}!`)
+  } catch (err) {
+    toast.error(`Shift tidak bisa dimulai: ${workerErrorText(err)}`)
+  }
+}
+
+async function openCloseShift() {
+  const s = workerSessionStore.activeSession
+  if (!s) return false
+  closeSummary.value = null
+  showCloseShift.value = true
+  try {
+    closeSummary.value = await useApi().fetchApi(`/api/worker-sessions/${s.id}/summary`)
+  } catch { /* the dialog still allows closing */ }
+  return true
+}
+
+async function closeShiftAndLogout() {
+  const s = workerSessionStore.activeSession
+  closingShift.value = true
+  try {
+    if (s) await workerSessionStore.logoutClose(s.id)
+    showCloseShift.value = false
+    await authStore.logout()
+    await navigateTo('/login?switch=1')
+  } catch (err) {
+    toast.error(`Gagal menutup shift: ${workerErrorText(err)}`)
+  } finally {
+    closingShift.value = false
+  }
+}
+
+// The kiosk layout's Keluar button asks the POS first (see layouts/kiosk.vue).
+const kioskBeforeLogout = useState('kioskBeforeLogout', () => null)
 
 // The check-in dialog blocks the whole POS. If it's shown with an empty
 // worker list (fetchWorkers failed at boot), the operator is stranded with
@@ -336,7 +397,6 @@ let unsubscribeWs = null
 let boothWs = null
 let boothWsReconnectTimer = null
 let boothWsReconnectAttempts = 0
-const BOOTH_MAX_RECONNECT_ATTEMPTS = 10
 const showCashDialog = ref(false)
 const showRfidDialog = ref(false)
 const showManualOpen = ref(false)
@@ -365,15 +425,12 @@ const viewState = computed(() => {
   return 'UNIFIED' // Always show unified view (handles both IDLE and ACTIVE)
 })
 
-// Timeout border class — ring overlay at 70%/90% thresholds
-const timeoutBorderClass = computed(() => {
-  if (!gateStore.currentTransaction || viewState.value !== 'UNIFIED') return ''
-  const percent = timeoutSeconds.value > 0
-    ? (gateStore.waitingSeconds / timeoutSeconds.value) * 100
-    : 0
-  if (percent >= 90) return 'ring-2 ring-inset ring-destructive/60'
-  if (percent >= 70) return 'ring-2 ring-inset ring-warning/40'
-  return ''
+const stageLabel = computed(() => {
+  if (viewState.value === 'GATE_OPEN') return 'Pembayaran diterima'
+  if (viewState.value === 'ERROR') return 'Pembayaran perlu tindakan'
+  if (gateStore.emoneyPaymentState === 'PROCESSING' || isPaymentProcessing.value) return 'Memproses pembayaran'
+  if (gateStore.emoneyPaymentState === 'SUCCESS') return 'Pembayaran diterima'
+  return 'Menunggu pembayaran'
 })
 
 // Computed
@@ -484,11 +541,6 @@ const isMixedLane = computed(() => {
   return hw.lane_type === 'MIXED'
 })
 
-const activeVehicleTypeName = computed(() => {
-  if (!activeVehicleTypeId.value) return null
-  return websiteStore.vehicleTypes.find((t) => t.id === activeVehicleTypeId.value)?.name || null
-})
-
 // Car exit lane: dropdown "2. Mobil" / "3. Box" (Mobil first = default).
 const CAR_TYPE = /mobil|car|box/i
 const carLaneOptions = computed(() => {
@@ -540,11 +592,23 @@ watch(selectedGate, (gate) => {
   }
 }, { immediate: true })
 
+const canChoosePaymentMethod = computed(() =>
+  !isPaymentProcessing.value && !['PROCESSING', 'LOST_CONTACT'].includes(gateStore.emoneyPaymentState),
+)
+const vehicleShortcut = computed(() => {
+  if (!gateStore.currentTransaction || !canChoosePaymentMethod.value || gateStore.awaitingGateOpen) return ''
+  if (carLaneOptions.value.length > 1) return '2 / 3'
+  if (isMixedLane.value) return '1 / 2'
+  return ''
+})
+
 function selectVehicleTypeKey(key) {
   if (!gateStore.currentTransaction) {
     toast.warning('Pindai tiket terlebih dulu')
     return
   }
+  if (!vehicleShortcut.value) return
+  if (key === '1' && !isMixedLane.value) return
   const pattern = key === '1' ? /motor/i : /mobil|car|box|bus|truk/i
   const boxVt = key === '3' ? carLaneOptions.value.find((o) => /box/i.test(o.label)) : null
   const vt = boxVt
@@ -561,36 +625,33 @@ function selectVehicleTypeKey(key) {
 // Keyboard shortcuts
 useKeyboard([
   { keys: ['F1'], action: () => {
-    if (!emoneyEnabled.value) return // cash-only: Enter pays
+    if (!emoneyEnabled.value || !canChoosePaymentMethod.value) return // cash-only: Enter pays
     if (gateStore.canPayCash) payCash()
     else toast.warning('Bayar Cash belum tersedia — pindai tiket terlebih dulu')
   } },
   { keys: ['F2'], action: () => {
-    if (!emoneyEnabled.value) return
-    if (gateStore.canPayEmoney) startEmoneyPayment()
+    if (!emoneyEnabled.value || isPaymentProcessing.value || gateStore.emoneyPaymentState === 'PROCESSING') return
+    if (gateStore.emoneyPaymentState === 'LOST_CONTACT') retryEmoney()
+    else if (gateStore.canPayEmoney) startEmoneyPayment()
     else toast.warning('E-money belum tersedia — pindai tiket atau hubungkan booth bridge')
   } },
   { keys: ['F3'], action: () => {
+    if (!canChoosePaymentMethod.value) return
     if (gateStore.canPayRfid) showRfidDialog.value = true
     else toast.warning('Bayar RFID belum tersedia — pindai tiket terlebih dulu')
-  } }, // hidden fallback
+  } },
   { keys: ['Enter'], action: () => quickCashEnter() },
   { keys: [' '], action: () => requestManualOpen() },
   { keys: ['F11'], action: () => requestManualOpen() },
   { keys: ['F12'], action: () => reprintReceipt() },
-  { keys: ['Escape'], action: () => {
-    showCashDialog.value = false
-    showRfidDialog.value = false
-    showManualOpen.value = false
-  } },
   // Numeric keys: 1=MOTOR, 2=MOBIL, 3=BOX (own type when it exists, else Mobil).
   { keys: ['1'], action: () => selectVehicleTypeKey('1') },
   { keys: ['2'], action: () => selectVehicleTypeKey('2') },
   { keys: ['3'], action: () => selectVehicleTypeKey('3') },
 ], {
-  // Suppress F-key/letter shortcuts while a modal owns input focus so they
-  // don't hijack PIN/amount typing. Escape still passes through.
+  // Dialogs own the keyboard while open.
   isBlocked: () =>
+    posRegistrationError.value ||
     showCashDialog.value ||
     showRfidDialog.value ||
     showCheckInDialog.value ||
@@ -601,7 +662,6 @@ useKeyboard([
 
 // Actions
 const entrySnapshotUrl = computed(() => {
-  if (lastEntry.value?.snapshotUrl) return lastEntry.value.snapshotUrl
   const tx = gateStore.currentTransaction
   return tx?.entry_snapshot_id ? `/api/snapshots/${tx.entry_snapshot_id}/image` : null
 })
@@ -627,17 +687,21 @@ const emoneyEnabled = computed(() => {
   return String(raw).toLowerCase() !== 'false'
 })
 
+function requestLostTicket() {
+  if (gateStore.currentTransaction) {
+    toast.warning('Selesaikan transaksi yang sedang berjalan dulu')
+    return
+  }
+  showLostTicket.value = true
+}
+
 async function onBarcodeLookup(input) {
   const v = input?.trim()
   if (!v) return
 
   // Lost ticket: operators type "xxxxx" (any case) like on Compass.
   if (/^x{5}$/i.test(v)) {
-    if (gateStore.currentTransaction) {
-      toast.warning('Selesaikan transaksi yang sedang berjalan dulu')
-      return
-    }
-    showLostTicket.value = true
+    requestLostTicket()
     return
   }
 
@@ -671,13 +735,6 @@ async function onLostTicketCreated({ barcode, vehicleTypeId, plate }) {
 
 function onPlateEntered(value) {
   pendingPlate.value = value
-}
-
-async function onPlateLookup(input) {
-  const v = input?.trim().toUpperCase()
-  if (!v) return
-  const found = await gateStore.lookupTransaction({ plateNumber: v })
-  if (!found) toast.warning(`Tidak ada transaksi aktif untuk plat ${v}`)
 }
 
 async function onVehicleTypeChange(vehicleTypeId) {
@@ -727,7 +784,7 @@ function payCash() {
 function quickCashEnter() {
   // Enter after a scan means "collect exact fare and open" — cash is the
   // default action even when an e-money reader exists; F1 keeps the dialog.
-  if (!gateStore.canPayCash) return
+  if (!gateStore.canPayCash || !canChoosePaymentMethod.value) return
   // Scanners type a trailing Enter right after the barcode; ignore it.
   if (Date.now() - txLoadedAt.value < 800) return
   payExactCash()
@@ -894,15 +951,6 @@ async function openGateAction() {
   } else {
     toast.error(result?.message || 'Gagal membuka palang')
   }
-}
-
-function onIdleGateOpen() {
-  if (!gateStore.currentTransaction) {
-    toast.warning('Pindai tiket atau ketik plat nomor dulu, lalu bayar di layar transaksi')
-    return
-  }
-  if (gateStore.awaitingGateOpen) openGateAction()
-  else toast.warning('Selesaikan pembayaran dulu untuk membuka palang')
 }
 
 function requestManualOpen() {
@@ -1126,7 +1174,8 @@ function onGateChange(gateId) {
 // Worker session handlers
 function onWorkerBadgeClick() {
   if (!workerSessionStore.activeSession) return  // check-in dialog handles it
-  showHandoverDialog.value = true
+  if (perWorkerLogin.value) openCloseShift()
+  else showHandoverDialog.value = true
 }
 
 function workerErrorText(err) {
@@ -1190,15 +1239,15 @@ function scheduleShiftEndTimer() {
   const msUntilEnd = endTime.getTime() - Date.now()
   if (msUntilEnd <= 0) return
   shiftEndTimer = setTimeout(() => {
-    if (workerSessionStore.sessionStatus === 'ACTIVE') {
-      showHandoverDialog.value = true
-    }
+    if (workerSessionStore.sessionStatus !== 'ACTIVE') return
+    if (perWorkerLogin.value) toast.info('Shift sudah selesai — tekan Keluar untuk menutup shift dan cetak laporan.')
+    else showHandoverDialog.value = true
   }, msUntilEnd)
 }
 
 // Watch for pending handover state (e.g. page reload mid-handover)
 watch(() => workerSessionStore.isPendingHandover, (val) => {
-  if (val) showHandoverDialog.value = true
+  if (val && !perWorkerLogin.value) showHandoverDialog.value = true
 })
 
 // Toast helper (using vue-sonner)
@@ -1262,8 +1311,10 @@ onMounted(async () => {
   await workerSessionStore.fetchWorkers()
   if (selectedGate.value?.id) {
     await workerSessionStore.fetchActiveSession(selectedGate.value.id)
+    await ensureOwnShift()
     scheduleShiftEndTimer()
   }
+  kioskBeforeLogout.value = () => (perWorkerLogin.value && workerSessionStore.activeSession ? (openCloseShift(), true) : false)
 })
 
 onBeforeUnmount(() => {

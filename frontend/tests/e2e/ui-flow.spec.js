@@ -71,10 +71,12 @@ test('POS kiosk renders and blocks on worker check-in', async ({ page }) => {
   await expect(page).toHaveURL(/\/pos$/)
   await expect(page.getByText('Belum ada petugas')).toBeVisible()
   await expect(
-    page.getByRole('button', { name: /MASUK SHIFT/ }),
+    page.getByRole('button', { name: /Mulai shift/i }),
   ).toBeVisible()
   // Guard the worker-dialog surface styling.
-  const dialog = page.locator('.pos-modal').first()
+  const dialog = page.getByRole('dialog', { name: 'Belum ada petugas' })
+  await expect(dialog).toBeVisible()
+  await page.keyboard.press('Escape')
   await expect(dialog).toBeVisible()
   const background = await dialog.evaluate(
     (el) => getComputedStyle(el).backgroundColor,

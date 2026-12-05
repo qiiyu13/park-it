@@ -1,155 +1,72 @@
 <template>
-  <div
-    :class="[
-      'flex h-full flex-col items-center justify-center gap-6 p-6',
-      errorType === 'timeout' ? 'bg-destructive/10' : 'bg-warning/10',
-    ]"
-  >
-    <!-- Icon + Title -->
-    <div class="text-center space-y-2">
-      <div
-        :class="[
-          'mx-auto flex h-16 w-16 items-center justify-center rounded-xl',
-          errorType === 'timeout' ? 'bg-destructive' : 'bg-warning',
-        ]"
+  <section class="rounded-xl border border-warning/50 bg-surface p-4 lg:p-6" aria-labelledby="pos-recovery-title">
+    <div role="status">
+      <h2 id="pos-recovery-title" class="text-xl font-semibold">{{ recovery.title }}</h2>
+      <p class="mt-1 text-sm text-muted-foreground">{{ recovery.description }}</p>
+    </div>
+
+    <div class="mt-4 flex flex-wrap gap-2">
+      <Button
+        v-for="action in actions"
+        :key="action.event"
+        type="button"
+        :variant="action.primary ? 'default' : 'outline'"
+        :disabled="isProcessing"
+        @click="$emit(action.event)"
       >
-        <AlertTriangle
-          v-if="errorType === 'timeout'"
-          class="h-8 w-8 text-on-solid"
-        />
-        <CreditCard
-          v-else
-          class="h-8 w-8 text-on-solid"
-        />
-      </div>
-      <div :class="['text-2xl font-semibold tracking-tight', errorType === 'timeout' ? 'text-destructive' : 'text-warning']">
-        {{ title }}
-      </div>
-      <div class="text-sm font-medium text-muted-foreground max-w-md">{{ description }}</div>
+        {{ action.label }}
+        <kbd v-if="action.shortcut" class="ml-1 rounded border border-current px-1 font-mono text-xs">{{ action.shortcut }}</kbd>
+      </Button>
     </div>
-
-    <!-- Timeout counter -->
-    <div v-if="errorType === 'timeout' && waitingSeconds > 0" class="text-center">
-      <div class="text-6xl font-semibold text-destructive tabular-nums">{{ waitingSeconds }}s</div>
-    </div>
-
-    <!-- Plate reminder -->
-    <div v-if="plateNumber" class="text-center">
-      <div class="font-mono text-xl font-semibold text-muted-foreground tracking-wider">{{ plateNumber }}</div>
-    </div>
-
-    <!-- Recovery buttons -->
-    <div class="flex flex-wrap items-center justify-center gap-3 max-w-lg">
-      <!-- Timeout actions: primary=cash, secondary=open gate, tertiary=vehicle left -->
-      <template v-if="errorType === 'timeout'">
-        <Button size="lg" variant="default" class="h-14 px-6 text-base" @click="$emit('pay-cash')">
-          Bayar Cash
-        </Button>
-        <Button size="lg" variant="outline" class="h-14 px-6 text-base" @click="$emit('manual-open')">
-          Buka Palang
-        </Button>
-        <Button size="lg" variant="ghost" class="h-14 px-6 text-base text-muted-foreground" @click="$emit('vehicle-left')">
-          Kendaraan Pergi
-        </Button>
-      </template>
-
-      <!-- E-money: insufficient balance — primary=cash, secondary=rfid, tertiary=retry -->
-      <template v-if="emoneyState === 'INSUFFICIENT'">
-        <Button size="lg" variant="default" class="h-14 px-6 text-base" @click="$emit('pay-cash')">
-          Bayar Cash
-        </Button>
-        <Button size="lg" variant="outline" class="h-14 px-6 text-base" @click="$emit('pay-rfid')">
-          Bayar RFID
-        </Button>
-        <Button size="lg" variant="ghost" class="h-14 px-6 text-base text-muted-foreground" @click="$emit('retry-emoney')">
-          Coba Lagi
-        </Button>
-      </template>
-
-      <!-- E-money: wrong card — primary=cash, secondary=retry -->
-      <template v-if="emoneyState === 'WRONG_CARD'">
-        <Button size="lg" variant="default" class="h-14 px-6 text-base" @click="$emit('pay-cash')">
-          Bayar Cash
-        </Button>
-        <Button size="lg" variant="outline" class="h-14 px-6 text-base" @click="$emit('retry-emoney')">
-          Coba Lagi
-        </Button>
-        <Button size="lg" variant="outline" class="h-14 px-6 text-base" @click="$emit('pay-rfid')">
-          Bayar RFID
-        </Button>
-      </template>
-
-      <!-- E-money: lost contact — primary=tap again, secondary=cash/rfid, tertiary=cancel -->
-      <template v-if="emoneyState === 'LOST_CONTACT'">
-        <Button size="lg" variant="default" class="h-14 px-6 text-base" @click="$emit('retry-emoney')">
-          Tap Lagi
-        </Button>
-        <Button size="lg" variant="outline" class="h-14 px-6 text-base" @click="$emit('pay-cash')">
-          Bayar Cash
-        </Button>
-        <Button size="lg" variant="outline" class="h-14 px-6 text-base" @click="$emit('pay-rfid')">
-          Bayar RFID
-        </Button>
-        <Button size="lg" variant="ghost" class="h-14 px-6 text-base text-muted-foreground" @click="$emit('cancel-correction')">
-          Batalkan
-        </Button>
-      </template>
-
-      <!-- E-money: generic failure — primary=cash, secondary=retry, no override -->
-      <template v-if="emoneyState === 'FAILED'">
-        <Button size="lg" variant="default" class="h-14 px-6 text-base" @click="$emit('pay-cash')">
-          Bayar Cash
-        </Button>
-        <Button size="lg" variant="outline" class="h-14 px-6 text-base" @click="$emit('retry-emoney')">
-          Coba Lagi
-        </Button>
-        <p class="w-full text-center text-xs text-muted-foreground">Hubungi admin jika masalah berlanjut.</p>
-      </template>
-    </div>
-  </div>
+  </section>
 </template>
 
 <script setup>
 import { computed } from 'vue'
-import { AlertTriangle, CreditCard } from 'lucide-vue-next'
 import { Button } from '~/components/ui/button'
 
 const props = defineProps({
   paymentState: { type: String, default: 'IDLE' },
   emoneyState: { type: String, default: 'IDLE' },
   waitingSeconds: { type: Number, default: 0 },
-  plateNumber: { type: String, default: '' },
+  canPayRfid: { type: Boolean, default: false },
+  isProcessing: { type: Boolean, default: false },
 })
 
-defineEmits([
-  'manual-open',
-  'vehicle-left',
-  'pay-cash',
-  'pay-rfid',
-  'retry-emoney',
-  'cancel-correction',
-])
+defineEmits(['manual-open', 'vehicle-left', 'pay-cash', 'pay-rfid', 'retry-emoney', 'cancel-correction'])
 
-const errorType = computed(() => {
-  if (props.paymentState === 'TIMEOUT_ALERT') return 'timeout'
-  return 'emoney'
+const cash = { event: 'pay-cash', label: 'Bayar tunai' }
+const member = { event: 'pay-rfid', label: 'Gunakan kartu member' }
+const retry = { event: 'retry-emoney', label: 'Coba lagi' }
+const recovery = computed(() => {
+  if (props.emoneyState === 'LOST_CONTACT') {
+    return {
+      title: 'Kartu terlepas saat pembayaran',
+      description: 'Tempelkan kembali kartu yang sama dan tahan di pembaca.',
+      actions: [{ ...retry, label: 'Tap kartu yang sama', shortcut: 'F2' }, { event: 'cancel-correction', label: 'Batalkan koreksi' }],
+    }
+  }
+  if (props.paymentState === 'TIMEOUT_ALERT') {
+    return {
+      title: 'Waktu tunggu pembayaran habis',
+      description: `Kendaraan sudah menunggu ${props.waitingSeconds} detik. Pilih tindakan sesuai kondisi di jalur.`,
+      actions: [cash, member, { event: 'manual-open', label: 'Buka palang' }, { event: 'vehicle-left', label: 'Kendaraan sudah pergi' }],
+    }
+  }
+  if (props.emoneyState === 'INSUFFICIENT') {
+    return { title: 'Saldo tidak cukup', description: 'Pilih metode pembayaran lain atau coba kartu lagi.', actions: [cash, member, retry] }
+  }
+  if (props.emoneyState === 'WRONG_CARD') {
+    return { title: 'Kartu tidak sesuai', description: 'Gunakan kartu yang dipakai saat masuk.', actions: [{ ...retry, label: 'Tap kartu yang benar' }, cash, member] }
+  }
+  return {
+    title: 'Pembayaran e-money gagal',
+    description: 'Coba lagi atau pilih metode pembayaran lain.',
+    actions: [retry, cash, member],
+  }
 })
 
-const title = computed(() => {
-  if (props.paymentState === 'TIMEOUT_ALERT') return 'Timeout — Kendaraan Menunggu'
-  if (props.emoneyState === 'INSUFFICIENT') return 'Saldo Tidak Cukup'
-  if (props.emoneyState === 'WRONG_CARD') return 'Kartu Tidak Sesuai'
-  if (props.emoneyState === 'LOST_CONTACT') return 'Kontak Kartu Hilang'
-  if (props.emoneyState === 'FAILED') return 'Pembayaran E-Money Gagal'
-  return 'Error'
-})
-
-const description = computed(() => {
-  if (props.paymentState === 'TIMEOUT_ALERT') return 'Kendaraan telah menunggu melebihi batas waktu. Pilih tindakan di bawah.'
-  if (props.emoneyState === 'INSUFFICIENT') return 'Saldo e-money tidak mencukupi untuk tarif parkir. Gunakan metode pembayaran lain.'
-  if (props.emoneyState === 'WRONG_CARD') return 'Kartu yang di-tap tidak sesuai dengan kartu masuk. Gunakan kartu yang benar.'
-  if (props.emoneyState === 'LOST_CONTACT') return 'Kartu terlepas saat proses debit. Tap kartu lagi, atau gunakan metode lain.'
-  if (props.emoneyState === 'FAILED') return 'Proses pembayaran e-money gagal. Coba lagi atau gunakan metode pembayaran lain.'
-  return ''
-})
+const actions = computed(() => recovery.value.actions
+  .filter((action) => action.event !== 'pay-rfid' || props.canPayRfid)
+  .map((action, index) => ({ ...action, primary: index === 0 })))
 </script>

@@ -144,6 +144,33 @@ export const useWorkerSessionStore = defineStore('worker-session', () => {
     }
   }
 
+  // Per-worker login mode (setting pos_login_per_worker): the logged-in user
+  // takes the booth; Keluar closes the shift and prints the slip.
+  async function loginStart(gateId) {
+    isLoading.value = true
+    error.value = null
+    try {
+      const { fetchApi } = useApi()
+      activeSession.value = await fetchApi('/api/worker-sessions/login-start', {
+        method: 'POST',
+        body: JSON.stringify({ gate_id: gateId }),
+      })
+      return activeSession.value
+    } catch (err) {
+      error.value = err.message
+      throw err
+    } finally {
+      isLoading.value = false
+    }
+  }
+
+  async function logoutClose(sessionId) {
+    const { fetchApi } = useApi()
+    const session = await fetchApi(`/api/worker-sessions/${sessionId}/logout-close`, { method: 'POST' })
+    activeSession.value = null
+    return session
+  }
+
   function clearError() {
     error.value = null
   }
@@ -165,6 +192,8 @@ export const useWorkerSessionStore = defineStore('worker-session', () => {
     confirmOutgoing,
     confirmIncoming,
     forceLeave,
+    loginStart,
+    logoutClose,
     clearError,
   }
 })

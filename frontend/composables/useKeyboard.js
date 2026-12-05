@@ -1,53 +1,26 @@
-/**
- * useKeyboard — centralized keyboard shortcut management.
- * Registers/unregisters on mount/unmount.
- */
-
 import { onMounted, onUnmounted } from 'vue'
 
-export function useKeyboard(handlers, options = {}) {
-  const { isBlocked } = options
+export function useKeyboard(handlers, { isBlocked } = {}) {
+  function onKeydown(event) {
+    if (event.defaultPrevented || event.isComposing || event.keyCode === 229 || event.repeat || isBlocked?.()) return
 
-  function onKeydown(e) {
-    // Don't trigger shortcuts when typing in inputs
-    const tag = e.target.tagName
-    const isInput = tag === 'INPUT' || tag === 'TEXTAREA' || e.target.isContentEditable
+    const target = event.target
+    const editing = target.matches?.('input, textarea, select') || target.isContentEditable
+    const activating = ['Enter', ' '].includes(event.key) && target.closest?.('button, a[href], [role="button"]')
+    if (activating || (editing && !/^F\d+$/.test(event.key))) return
 
-    // When a modal owns the screen (cash/RFID/PIN/handover), suppress every
-    // shortcut except Escape. F1-F4 are otherwise whitelisted over the always
-    // -focused barcode field, but they must not fire into a modal's PIN/amount
-    // input where they would hijack the operator's keystrokes.
-    const blocked = typeof isBlocked === 'function' && isBlocked()
+    const handler = handlers.find(({ keys }) =>
+      (event.ctrlKey || event.metaKey) === keys.includes('ctrl') &&
+      event.shiftKey === keys.includes('shift') &&
+      event.altKey === keys.includes('alt') &&
+      keys.includes(event.key),
+    )
+    if (!handler) return
 
-    for (const handler of handlers) {
-      const matches = handler.keys.every((key) => {
-        if (key === 'ctrl') return e.ctrlKey || e.metaKey
-        if (key === 'shift') return e.shiftKey
-        if (key === 'alt') return e.altKey
-        return e.key === key
-      })
-
-      if (matches) {
-        const isEscape = handler.keys.length === 1 && handler.keys[0] === 'Escape'
-        if (blocked && !isEscape) {
-          continue
-        }
-        // Skip single-key shortcuts when typing in inputs
-        if (isInput && handler.keys.length === 1 && !['Escape', 'F1', 'F2', 'F3', 'F4', 'F11', 'F12'].includes(handler.keys[0])) {
-          continue
-        }
-        e.preventDefault()
-        handler.action()
-        return
-      }
-    }
+    event.preventDefault()
+    handler.action()
   }
 
-  onMounted(() => {
-    window.addEventListener('keydown', onKeydown)
-  })
-
-  onUnmounted(() => {
-    window.removeEventListener('keydown', onKeydown)
-  })
+  onMounted(() => window.addEventListener('keydown', onKeydown))
+  onUnmounted(() => window.removeEventListener('keydown', onKeydown))
 }

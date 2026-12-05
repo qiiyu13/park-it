@@ -1,70 +1,41 @@
 <template>
-  <Dialog :open="open" @update:open="$emit('update:open', $event)">
-    <DialogContent class="max-w-sm">
-      <DialogHeader>
-        <DialogTitle>Pembayaran RFID</DialogTitle>
-      </DialogHeader>
-
-      <div class="space-y-4">
-        <div class="rounded-lg border border-border bg-surface p-3 text-center">
-          <div class="text-sm font-medium text-muted-foreground">
-            Scan kartu RFID member atau ketik nomor kartu secara manual
-          </div>
-        </div>
-
-        <div class="space-y-2">
-          <label class="text-sm font-medium text-foreground">Nomor Kartu RFID</label>
-          <Input
-            ref="cardInput"
-            v-model="cardNumber"
-            class="h-12 text-lg font-mono font-semibold tracking-wider"
-            placeholder="Scan atau ketik nomor kartu"
-            @keydown.enter="onConfirm"
-          />
-        </div>
+  <PosDialog :open="open" aria-labelledby="pos-rfid-title" class="max-w-md" @close="close">
+    <form v-if="open" @submit.prevent="onConfirm">
+      <h2 id="pos-rfid-title" class="text-2xl font-semibold">Kartu member</h2>
+      <p class="mt-2 text-sm text-muted-foreground">Pindai kartu RFID atau ketik nomornya.</p>
+      <label for="pos-rfid-number" class="mt-4 block text-sm font-semibold">Nomor kartu</label>
+      <Input id="pos-rfid-number" v-model="cardNumber" autocomplete="off" autofocus class="mt-2 h-12 font-mono" />
+      <div class="mt-6 flex justify-end gap-2">
+        <button type="button" class="pos-btn" @click="close"><kbd class="pos-key">Esc</kbd> Batal</button>
+        <button type="submit" class="pos-btn is-primary" :disabled="!cardNumber.trim()">
+          <kbd class="pos-key">Enter</kbd> Proses kartu
+        </button>
       </div>
-
-      <DialogFooter>
-        <Button variant="outline" @click="$emit('update:open', false)">Batal</Button>
-        <Button
-          :disabled="!cardNumber.trim()"
-          class="bg-rfid hover:bg-rfid/90 text-on-solid"
-          @click="onConfirm"
-        >
-          Proses
-        </Button>
-      </DialogFooter>
-    </DialogContent>
-  </Dialog>
+    </form>
+  </PosDialog>
 </template>
 
 <script setup>
-import { ref, watch, nextTick } from 'vue'
-import { Button } from '~/components/ui/button'
+import { ref, watch } from 'vue'
 import { Input } from '~/components/ui/input'
-import { Dialog, DialogContent, DialogHeader, DialogTitle, DialogFooter } from '~/components/ui/dialog'
+import PosDialog from './PosDialog.vue'
 
-const props = defineProps({
-  open: { type: Boolean, default: false },
-})
-
+const props = defineProps({ open: { type: Boolean, default: false } })
 const emit = defineEmits(['update:open', 'confirm'])
-
-const cardInput = ref(null)
 const cardNumber = ref('')
 
-function onConfirm() {
-  if (cardNumber.value.trim()) {
-    emit('confirm', cardNumber.value.trim())
-    emit('update:open', false)
-    cardNumber.value = ''
-  }
+watch(() => props.open, (open) => {
+  if (open) cardNumber.value = ''
+})
+
+function close() {
+  emit('update:open', false)
 }
 
-watch(() => props.open, (val) => {
-  if (val) {
-    cardNumber.value = ''
-    nextTick(() => cardInput.value?.$el?.querySelector('input')?.focus())
-  }
-})
+function onConfirm() {
+  const number = cardNumber.value.trim()
+  if (!number) return
+  emit('confirm', number)
+  close()
+}
 </script>

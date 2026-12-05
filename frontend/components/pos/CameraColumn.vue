@@ -5,11 +5,11 @@
       <div
         v-for="n in placeholderCount"
         :key="`skeleton-${n}`"
-        class="w-full aspect-video relative overflow-hidden rounded-lg border border-border bg-muted/40"
+        :class="['w-full overflow-hidden rounded-lg border border-border bg-surface', fill ? 'h-full' : 'aspect-video']"
       >
         <div class="w-full h-full flex flex-col items-center justify-center gap-2">
           <Camera class="h-8 w-8 text-muted-foreground/60" />
-          <span class="text-xs text-muted-foreground">Kamera {{ n }}</span>
+          <span class="text-xs text-muted-foreground">Kamera belum tersedia</span>
         </div>
       </div>
     </template>
@@ -25,15 +25,17 @@
         ]"
       >
         <img
-          v-if="cam.url && !imgErrors[i]"
+          v-if="cam.url"
           :src="imgSrcs[i]"
           :alt="cam.label || `Kamera ${i + 1}`"
-          class="w-full h-full object-cover"
+          class="h-full w-full object-contain"
+          :class="{ invisible: imgErrors[i] }"
+          @load="imgErrors[i] = false"
           @error="imgErrors[i] = true"
         >
         <div
-          v-else
-          class="w-full h-full flex flex-col items-center justify-center gap-2 text-muted-foreground"
+          v-if="!cam.url || imgErrors[i]"
+          class="absolute inset-0 flex flex-col items-center justify-center gap-2 bg-surface text-muted-foreground"
         >
           <CameraOff class="h-8 w-8" />
           <span class="text-xs">Tidak ada sinyal</span>
@@ -79,9 +81,11 @@ function buildSrc(url) {
 
 function refreshImages() {
   props.cameras.forEach((cam, i) => {
-    if (cam.url && !imgErrors.value[i] && !isStream(cam.url)) {
-      imgSrcs.value[i] = buildSrc(cam.url)
-    }
+    if (!cam.url) return
+    if (isStream(cam.url) && !imgErrors.value[i]) return
+    imgSrcs.value[i] = isStream(cam.url)
+      ? `${cam.url}${cam.url.includes('?') ? '&' : '?'}retry=${Date.now()}`
+      : buildSrc(cam.url)
   })
 }
 

@@ -1,36 +1,31 @@
 <template>
   <div class="flex items-center justify-between w-full">
-    <!-- Left: Local device statuses -->
-    <div class="flex items-center gap-4">
-      <span class="text-xs font-semibold tracking-wider text-sidebar-muted">Perangkat</span>
-      <div
-        v-for="item in indicators"
+    <div class="flex min-w-0 flex-wrap items-center gap-x-3 gap-y-1 text-xs">
+      <span class="text-sidebar-muted">Perangkat</span>
+      <span v-if="healthyDevices.length" class="flex items-center gap-2 text-sidebar-muted">
+        <span class="size-2 rounded-full bg-success" aria-hidden="true" />
+        {{ healthyDevices.map((item) => item.label).join(' · ') }} siap
+      </span>
+      <span
+        v-for="item in deviceIssues"
         :key="item.label"
-        class="flex items-center gap-2"
-        :title="`${item.label}: ${item.statusText}`"
+        class="font-semibold text-sidebar-foreground"
+        role="status"
       >
-        <span
-          :class="[
-            'h-2 w-2 rounded-full',
-            item.ok ? 'bg-success' : item.warn ? 'bg-warning' : 'bg-destructive',
-          ]"
-        />
-        <span class="text-sm font-medium text-sidebar-foreground">{{ item.label }}</span>
-      </div>
-      <div
+        {{ item.label }} {{ item.warn ? 'perlu diperiksa' : 'tidak siap' }}
+      </span>
+      <span
         v-for="code in downEntryGates"
         :key="code"
-        class="flex items-center gap-2"
+        class="font-semibold text-sidebar-foreground"
         role="status"
-        :title="`Gate masuk ${code}: controller tidak merespon. Matikan lalu nyalakan controller ${code}; bila tetap, hubungi teknisi.`"
       >
-        <span class="h-2 w-2 rounded-full bg-destructive animate-pulse" />
-        <span class="text-sm font-medium text-sidebar-foreground">{{ code }} tidak terhubung</span>
-      </div>
+        {{ code }} putus · Periksa pengendali
+      </span>
     </div>
 
     <!-- Right: Clock -->
-    <div class="flex items-center gap-2">
+    <div class="ml-4 flex shrink-0 items-center gap-2">
       <ThemeToggle class="text-sidebar-muted hover:bg-white/10 hover:text-sidebar-foreground" />
       <div class="font-mono text-lg font-medium tabular-nums text-sidebar-foreground">{{ clock }}</div>
     </div>
@@ -42,6 +37,7 @@ import { ref, computed, onMounted, onUnmounted } from 'vue'
 
 const props = defineProps({
   boothConnected: { type: Boolean, default: false },
+  emoneyEnabled: { type: Boolean, default: true },
   hardwareStatus: { type: Object, default: () => ({}) },
   downEntryGates: { type: Array, default: () => [] },
 })
@@ -51,30 +47,28 @@ let clockTimer = null
 
 const indicators = computed(() => [
   {
-    label: 'Booth',
+    label: 'Pos',
     ok: props.boothConnected,
     warn: false,
-    statusText: props.boothConnected ? 'connected' : 'disconnected',
   },
   {
-    label: 'RFID',
+    label: 'Pembaca kartu',
     ok: props.hardwareStatus?.rfid?.status === 'connected',
     warn: false,
-    statusText: props.hardwareStatus?.rfid?.status || 'unknown',
-  },
-{
-    label: 'E-Money',
-    ok: props.hardwareStatus?.emoney?.status === 'ready',
-    warn: props.hardwareStatus?.emoney?.status === 'stale',
-    statusText: props.hardwareStatus?.emoney?.status || 'unknown',
   },
   {
-    label: 'Printer',
+    label: 'E-money',
+    ok: props.hardwareStatus?.emoney?.status === 'ready',
+    warn: props.hardwareStatus?.emoney?.status === 'stale',
+  },
+  {
+    label: 'Printer struk',
     ok: props.hardwareStatus?.printer?.status === 'online',
     warn: props.hardwareStatus?.printer?.status === 'stale',
-    statusText: props.hardwareStatus?.printer?.status || 'unknown',
   },
-])
+].filter((item) => item.label !== 'E-money' || props.emoneyEnabled))
+const healthyDevices = computed(() => indicators.value.filter((item) => item.ok))
+const deviceIssues = computed(() => indicators.value.filter((item) => !item.ok))
 
 function updateClock() {
   clock.value = new Date().toLocaleTimeString('id-ID', {
