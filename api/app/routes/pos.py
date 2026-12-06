@@ -34,6 +34,20 @@ logger = get_logger("pos_routes")
 router = APIRouter(prefix="/pos", tags=["POS / Booth"])
 
 
+def _is_local_address(ip: str | None) -> bool:
+    """True when this machine owns the address (binding to it succeeds)."""
+    import socket
+
+    if not ip:
+        return False
+    try:
+        with socket.socket(socket.AF_INET6 if ":" in ip else socket.AF_INET, socket.SOCK_DGRAM) as s:
+            s.bind((ip, 0))
+        return True
+    except OSError:
+        return False
+
+
 @router.get("/by-ip", response_model=PosResponse)
 async def get_pos_by_ip(
     request: Request,
@@ -61,9 +75,17 @@ async def get_pos_by_ip(
 
     # Fallback: try matching without port or handle localhost
     if pos is None and client_ip in ("127.0.0.1", "::1", "localhost"):
-        # For local development, return the first active POS
-        result = await db.execute(select(Pos).where(Pos.is_active.is_(True)).limit(1))
-        pos = result.scalar_one_or_none()
+        # Browser on the server PC itself (server + booth combo): pick the booth
+        # whose IP belongs to this machine, not just any active booth — with a
+        # second booth on the LAN the server's POS opened as the wrong lane.
+        active = (
+            (await db.execute(select(Pos).where(Pos.is_active.is_(True)).order_by(Pos.id)))
+            .scalars()
+            .all()
+        )
+        pos = next((p for p in active if _is_local_address(p.ip_address)), None)
+        if pos is None and active:
+            pos = active[0]
 
     # Single-booth fallback: a cashier PC can have several NIC addresses (or a
     # DHCP lease change), so an exact IP match is not always possible. With
