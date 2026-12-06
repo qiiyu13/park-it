@@ -580,6 +580,21 @@ server {
 }
 EOF
 
+# HTTPS with a self-signed certificate, same routes as port 80. Booth PCs open
+# https://SERVER/pos (the booth kiosk shortcut ignores the certificate): in
+# production the auth cookies are Secure-only, so a booth on plain http could
+# never stay logged in. Port 80 stays for the local POS and booth bridges.
+mkdir -p /etc/nginx/ssl
+if [[ ! -f /etc/nginx/ssl/parking.crt ]]; then
+    openssl req -x509 -nodes -days 3650 -newkey rsa:2048 \
+        -keyout /etc/nginx/ssl/parking.key -out /etc/nginx/ssl/parking.crt \
+        -subj "/CN=${SERVER_IP}" -addext "subjectAltName=IP:${SERVER_IP},DNS:localhost" 2>/dev/null
+    chmod 600 /etc/nginx/ssl/parking.key
+fi
+HTTPS_BLOCK=$(sed -e 's|^    listen 80;|    listen 443 ssl;\n    ssl_certificate     /etc/nginx/ssl/parking.crt;\n    ssl_certificate_key /etc/nginx/ssl/parking.key;\n    ssl_protocols TLSv1.2 TLSv1.3;|' \
+    /etc/nginx/sites-available/parking)
+printf '\n# HTTPS for booth PCs (Secure auth cookies)\n%s\n' "$HTTPS_BLOCK" >> /etc/nginx/sites-available/parking
+
 rm -f /etc/nginx/sites-enabled/default
 ln -sf /etc/nginx/sites-available/parking /etc/nginx/sites-enabled/parking
 nginx -t && systemctl restart nginx
