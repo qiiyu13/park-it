@@ -531,6 +531,8 @@ Type=simple
 User=parking
 Group=parking
 SupplementaryGroups=dialout input
+# Writable home for the e-money result outbox (/var/lib/parking-bridge).
+StateDirectory=parking-bridge
 WorkingDirectory=${PROJECT_ROOT}
 Environment=PYTHONPATH=${PROJECT_ROOT}
 Environment=APP_ENV=production
