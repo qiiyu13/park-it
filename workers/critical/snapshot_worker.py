@@ -1,5 +1,7 @@
 """Critical snapshot worker job."""
 
+import asyncio
+import io
 import json
 import os
 import uuid
@@ -18,6 +20,28 @@ try:
 except PermissionError:
     SNAPSHOT_DIR = Path("/tmp/parking-mock/snapshots")
     SNAPSHOT_DIR.mkdir(parents=True, exist_ok=True)
+
+# Full-res camera frames (2-8 MP) filled the disk; 1280px is plenty for
+# plate/vehicle review on the POS.
+SNAPSHOT_MAX_PX = 1280
+SNAPSHOT_JPEG_QUALITY = 80
+
+
+def _downscale(image_data: bytes) -> bytes:
+    """Shrink to SNAPSHOT_MAX_PX on the long side; original bytes on any error."""
+    try:
+        from PIL import Image
+
+        with Image.open(io.BytesIO(image_data)) as img:
+            if max(img.size) <= SNAPSHOT_MAX_PX:
+                return image_data
+            img.thumbnail((SNAPSHOT_MAX_PX, SNAPSHOT_MAX_PX))
+            out = io.BytesIO()
+            img.convert("RGB").save(out, "JPEG", quality=SNAPSHOT_JPEG_QUALITY)
+            return out.getvalue()
+    except Exception as e:
+        logger.warning("snapshot_downscale_failed", error=str(e))
+        return image_data
 
 
 async def take_snapshot(
@@ -75,6 +99,8 @@ async def take_snapshot(
         from api.app.middleware.metrics import snapshot_jobs_total
         snapshot_jobs_total.labels(snapshot_type=snapshot_type, result="failure").inc()
         return {"status": "error", "message": "Snapshot capture failed"}
+
+    image_data = await asyncio.to_thread(_downscale, image_data)
 
     # Milliseconds + short uuid: two cars (or retries) in the same second
     # used to overwrite each other's image.
