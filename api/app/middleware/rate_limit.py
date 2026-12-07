@@ -4,6 +4,7 @@ Provides configurable rate limits per endpoint path pattern.
 Falls back to in-memory tracking when Redis is unavailable.
 """
 
+import secrets
 import time
 from collections import defaultdict
 from collections.abc import Callable
@@ -44,6 +45,14 @@ EXEMPT_PATHS = [
 # Nuxt SSR) all share one address; only the named limits apply to it.
 LOOPBACK = {"127.0.0.1", "::1"}
 
+# Credential-guessing surfaces: always limited per IP, whoever is logged in.
+STRICT_IP_PREFIXES = ("/api/auth/login", "/api/auth/refresh", "/api/setup/")
+
+# Authenticated callers (POS session, booth bridge API key) get their own
+# bucket: per-IP limits made the POS and the bridge on one PC starve each
+# other, and a dead camera's retries 429'd "Buka Palang".
+AUTHENTICATED_LIMIT = (600, 60)
+
 
 class RateLimitMiddleware(BaseHTTPMiddleware):
     """Middleware that enforces rate limits per IP address.
@@ -79,12 +88,17 @@ class RateLimitMiddleware(BaseHTTPMiddleware):
 
         client_ip = self._get_client_ip(request)
         limit_key = self._match_limit(path)
-        if limit_key is None and client_ip in LOOPBACK:
-            return await call_next(request)
-        max_requests, window = self.limits.get(limit_key, self.fallback_limit)
-
-        # Build Redis key
-        redis_key = f"rate_limit:{client_ip}:{limit_key or 'default'}"
+        identity = (
+            None if path.startswith(STRICT_IP_PREFIXES) else self._identity(request, client_ip)
+        )
+        if identity is not None:
+            max_requests, window = AUTHENTICATED_LIMIT
+            redis_key = f"rate_limit:{identity}"
+        else:
+            if limit_key is None and client_ip in LOOPBACK:
+                return await call_next(request)
+            max_requests, window = self.limits.get(limit_key, self.fallback_limit)
+            redis_key = f"rate_limit:{client_ip}:{limit_key or 'default'}"
 
         # Check rate limit via Redis
         is_allowed, retry_after = await self._check_limit(
@@ -115,6 +129,31 @@ class RateLimitMiddleware(BaseHTTPMiddleware):
         response.headers["X-RateLimit-Limit"] = str(max_requests)
         response.headers["X-RateLimit-Window"] = str(window)
         return response
+
+    @staticmethod
+    def _identity(request: Request, client_ip: str) -> str | None:
+        """Bucket name for a valid API key or access-token cookie, else None.
+
+        Signature + expiry check only (no revocation lookup): this picks a
+        bucket, the route still authenticates the request properly.
+        """
+        from shared.config import get_settings
+
+        api_key = request.headers.get("x-api-key")
+        expected = get_settings().internal_api_key
+        if api_key and expected and secrets.compare_digest(api_key, expected):
+            return f"apikey:{client_ip}"  # one shared key, so bucket per booth
+        token = request.cookies.get("access_token")
+        if token:
+            from api.app.utils.jwt import decode_token
+
+            try:
+                payload = decode_token(token)
+            except Exception:
+                return None
+            if payload.get("type") == "access" and payload.get("sub") is not None:
+                return f"user:{payload['sub']}"
+        return None
 
     def _get_client_ip(self, request: Request) -> str:
         """Extract client IP from request.
