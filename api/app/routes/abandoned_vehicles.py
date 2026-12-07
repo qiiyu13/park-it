@@ -19,7 +19,7 @@ router = APIRouter(prefix="/abandoned-vehicle-logs", tags=["Abandoned Vehicle Lo
 @router.get("", response_model=PaginatedList)
 async def list_abandoned_vehicle_logs(
     pagination: PaginationParams = Depends(),
-    db: AsyncSession = Depends(get_db),
+    db: AsyncSession = Depends(get_db, scope="function"),
     current_user: dict = Depends(require_operator),
 ) -> PaginatedList:
     """List abandoned vehicle logs."""

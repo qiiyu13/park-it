@@ -151,7 +151,7 @@ def _check_booth_printer(printer: Printer) -> None:
 @router.get("/", response_model=list[PrinterResponse])
 async def list_printers(
     gate_id: str | None = None,
-    db: AsyncSession = Depends(get_db),
+    db: AsyncSession = Depends(get_db, scope="function"),
     current_user: dict = Depends(require_auth),
 ):
     """List all printers, optionally filtered by gate_id."""
@@ -167,7 +167,7 @@ async def list_printers(
 @router.post("/", response_model=PrinterResponse, status_code=status.HTTP_201_CREATED)
 async def create_printer(
     req: PrinterCreateRequest,
-    db: AsyncSession = Depends(get_db),
+    db: AsyncSession = Depends(get_db, scope="function"),
     current_user: dict = Depends(require_admin),
 ):
     """Create a new printer."""
@@ -196,7 +196,7 @@ async def create_printer(
 @router.get("/{printer_id}", response_model=PrinterResponse)
 async def get_printer(
     printer_id: int,
-    db: AsyncSession = Depends(get_db),
+    db: AsyncSession = Depends(get_db, scope="function"),
     current_user: dict = Depends(require_admin),
 ):
     """Get a single printer by ID."""
@@ -211,7 +211,7 @@ async def get_printer(
 async def update_printer(
     printer_id: int,
     req: PrinterUpdateRequest,
-    db: AsyncSession = Depends(get_db),
+    db: AsyncSession = Depends(get_db, scope="function"),
     current_user: dict = Depends(require_admin),
 ):
     """Update printer configuration."""
@@ -240,7 +240,7 @@ async def update_printer(
 @router.delete("/{printer_id}", status_code=status.HTTP_204_NO_CONTENT)
 async def delete_printer(
     printer_id: int,
-    db: AsyncSession = Depends(get_db),
+    db: AsyncSession = Depends(get_db, scope="function"),
     current_user: dict = Depends(require_admin),
 ):
     """Delete a printer."""
@@ -263,7 +263,7 @@ async def delete_printer(
 async def refill_paper(
     printer_id: int,
     req: PaperRefillRequest,
-    db: AsyncSession = Depends(get_db),
+    db: AsyncSession = Depends(get_db, scope="function"),
     current_user: dict = Depends(require_admin),
 ):
     """Record a paper refill.  Resets paper_remaining to given count or capacity."""
@@ -290,7 +290,7 @@ async def refill_paper(
 @router.post("/{printer_id}/decrement", response_model=PrinterResponse)
 async def decrement_paper(
     printer_id: int,
-    db: AsyncSession = Depends(get_db),
+    db: AsyncSession = Depends(get_db, scope="function"),
     current_user: dict = Depends(require_admin),
 ):
     """Decrement paper counter by 1.  Called by print_worker after successful print."""
@@ -324,7 +324,7 @@ async def decrement_paper(
 @router.post("/{printer_id}/test")
 async def test_printer(
     printer_id: int,
-    db: AsyncSession = Depends(get_db),
+    db: AsyncSession = Depends(get_db, scope="function"),
     current_user: dict = Depends(require_auth),
 ) -> dict:
     """Print a small test ticket through whichever transport answers.
@@ -439,7 +439,7 @@ async def _test_booth_printer(db: AsyncSession, printer: Printer, escpos: bytes)
 
 @router.get("/status/summary")
 async def printer_status_summary(
-    db: AsyncSession = Depends(get_db),
+    db: AsyncSession = Depends(get_db, scope="function"),
     current_user: dict = Depends(require_auth),
 ):
     """Dashboard summary of all printer paper statuses."""

@@ -19,7 +19,7 @@ router = APIRouter(prefix="/audit-logs", tags=["Audit Logs"])
 @router.get("", dependencies=[Depends(require_admin)])
 async def list_audit_logs(
     request: Request,
-    db: AsyncSession = Depends(get_db),
+    db: AsyncSession = Depends(get_db, scope="function"),
     pagination: PaginationParams = Depends(),
     action: str | None = None,
     user_id: int | None = None,

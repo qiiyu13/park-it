@@ -19,7 +19,7 @@ router = APIRouter(prefix="/settings", tags=["Settings"])
 @router.get("", response_model=list[SettingResponse])
 async def list_settings(
     group: str | None = None,
-    db: AsyncSession = Depends(get_db),
+    db: AsyncSession = Depends(get_db, scope="function"),
     current_user: dict = Depends(require_auth),
 ) -> list[SettingResponse]:
     """List all settings."""
@@ -34,7 +34,7 @@ async def list_settings(
 @router.get("/{key}", response_model=SettingResponse)
 async def get_setting(
     key: str,
-    db: AsyncSession = Depends(get_db),
+    db: AsyncSession = Depends(get_db, scope="function"),
     current_user: dict = Depends(require_auth),
 ) -> SettingResponse:
     """Get setting by key."""
@@ -52,7 +52,7 @@ async def update_setting(
     key: str,
     data: SettingUpdate,
     request: Request,
-    db: AsyncSession = Depends(get_db),
+    db: AsyncSession = Depends(get_db, scope="function"),
     current_user: dict = Depends(require_admin),
 ) -> SettingResponse:
     """Update a setting value."""

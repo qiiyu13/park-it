@@ -101,7 +101,7 @@ async def _vehicle_type(db: AsyncSession, data: LostTicketQuoteRequest) -> int |
 @router.post("/quote")
 async def quote(
     data: LostTicketQuoteRequest,
-    db: AsyncSession = Depends(get_db),
+    db: AsyncSession = Depends(get_db, scope="function"),
     user: dict = Depends(require_operator),
 ) -> dict:
     """TARIF and TARIF + DENDA for the form, without saving anything."""
@@ -129,7 +129,7 @@ async def quote(
 async def create(
     request: Request,
     data: LostTicketCreateRequest,
-    db: AsyncSession = Depends(get_db),
+    db: AsyncSession = Depends(get_db, scope="function"),
     user: dict = Depends(require_operator),
 ) -> dict:
     """Record the lost ticket and return the transaction ready for payment.

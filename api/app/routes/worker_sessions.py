@@ -28,7 +28,7 @@ router = APIRouter(prefix="/worker-sessions", tags=["Worker Sessions"])
 @router.get("/active", response_model=WorkerSessionResponse | None)
 async def get_active_session(
     gate_id: int,
-    db: AsyncSession = Depends(get_db),
+    db: AsyncSession = Depends(get_db, scope="function"),
     current_user: dict = Depends(require_operator),
 ) -> WorkerSessionResponse | None:
     """Get current active or pending-handover session for a gate."""
@@ -44,7 +44,7 @@ async def list_worker_sessions(
     worker_id: int | None = None,
     date_filter: date | None = None,
     session_status: str | None = None,
-    db: AsyncSession = Depends(get_db),
+    db: AsyncSession = Depends(get_db, scope="function"),
     current_user: dict = Depends(require_admin),
 ) -> list[WorkerSessionResponse]:
     """List worker sessions with optional filters (admin only)."""
@@ -65,7 +65,7 @@ async def list_worker_sessions(
 @router.get("/{session_id}/summary")
 async def get_session_summary(
     session_id: int,
-    db: AsyncSession = Depends(get_db),
+    db: AsyncSession = Depends(get_db, scope="function"),
     current_user: dict = Depends(require_operator),
 ) -> dict:
     """Takings for this session (Tunai / E-Money / Member), shown before handover."""
@@ -85,7 +85,7 @@ def _user_id(current_user: dict) -> int:
 @router.post("/login-start", response_model=WorkerSessionResponse)
 async def login_start(
     data: LoginStartRequest,
-    db: AsyncSession = Depends(get_db),
+    db: AsyncSession = Depends(get_db, scope="function"),
     current_user: dict = Depends(require_operator),
 ) -> WorkerSessionResponse:
     """Per-worker login mode: the logged-in user starts (or resumes) the shift."""
@@ -96,7 +96,7 @@ async def login_start(
 @router.post("/{session_id}/logout-close", response_model=WorkerSessionResponse)
 async def logout_close(
     session_id: int,
-    db: AsyncSession = Depends(get_db),
+    db: AsyncSession = Depends(get_db, scope="function"),
     current_user: dict = Depends(require_operator),
 ) -> WorkerSessionResponse:
     """Per-worker login mode: Keluar closes the shift and prints the slip."""
@@ -107,7 +107,7 @@ async def logout_close(
 @router.post("/check-in", response_model=WorkerSessionResponse, status_code=status.HTTP_201_CREATED)
 async def check_in(
     data: CheckInRequest,
-    db: AsyncSession = Depends(get_db),
+    db: AsyncSession = Depends(get_db, scope="function"),
     current_user: dict = Depends(require_operator),
 ) -> WorkerSessionResponse:
     """Worker checks in at a gate. Creates new active session."""
@@ -126,7 +126,7 @@ async def check_in(
 async def confirm_outgoing(
     session_id: int,
     data: ConfirmOutgoingRequest,
-    db: AsyncSession = Depends(get_db),
+    db: AsyncSession = Depends(get_db, scope="function"),
     current_user: dict = Depends(require_operator),
 ) -> WorkerSessionResponse:
     """Outgoing worker confirms departure — transitions session to PENDING_HANDOVER."""
@@ -144,7 +144,7 @@ async def confirm_outgoing(
 async def confirm_incoming(
     session_id: int,
     data: ConfirmIncomingRequest,
-    db: AsyncSession = Depends(get_db),
+    db: AsyncSession = Depends(get_db, scope="function"),
     current_user: dict = Depends(require_operator),
 ) -> WorkerSessionResponse:
     """Incoming worker confirms takeover — completes handover and starts new session."""
@@ -162,7 +162,7 @@ async def confirm_incoming(
 async def force_leave(
     session_id: int,
     data: ForceLeaveRequest,
-    db: AsyncSession = Depends(get_db),
+    db: AsyncSession = Depends(get_db, scope="function"),
     current_user: dict = Depends(require_operator),
 ) -> WorkerSessionResponse:
     """Outgoing force-leaves after no-show incoming. Fires admin alert, booth goes uncovered."""

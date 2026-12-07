@@ -71,7 +71,7 @@ def create_crud_router(
         @router.get("", response_model=list[schema_response])
         async def list_items(
             pagination: PaginationParams = Depends(),
-            db: AsyncSession = Depends(get_db),
+            db: AsyncSession = Depends(get_db, scope="function"),
             current_user: dict = Depends(read_dependency),
         ) -> list:
             stmt = select(model)
@@ -81,7 +81,7 @@ def create_crud_router(
     else:
         @router.get("", response_model=list[schema_response])
         async def list_items(
-            db: AsyncSession = Depends(get_db),
+            db: AsyncSession = Depends(get_db, scope="function"),
             current_user: dict = Depends(read_dependency),
         ) -> list:
             result = await db.execute(select(model))
@@ -91,7 +91,7 @@ def create_crud_router(
     @router.post("", response_model=schema_response, status_code=status.HTTP_201_CREATED)
     async def create_item(
         data: schema_create,
-        db: AsyncSession = Depends(get_db),
+        db: AsyncSession = Depends(get_db, scope="function"),
         current_user: dict = Depends(auth_dependency),
     ):
         item = model(**data.model_dump())
@@ -105,7 +105,7 @@ def create_crud_router(
     @router.get(id_path, response_model=schema_response)
     async def get_item(
         id: int,
-        db: AsyncSession = Depends(get_db),
+        db: AsyncSession = Depends(get_db, scope="function"),
         current_user: dict = Depends(read_dependency),
     ):
         item = await db.get(model, id)
@@ -117,7 +117,7 @@ def create_crud_router(
     async def update_item(
         id: int,
         data: schema_update,
-        db: AsyncSession = Depends(get_db),
+        db: AsyncSession = Depends(get_db, scope="function"),
         current_user: dict = Depends(auth_dependency),
     ):
         item = await db.get(model, id)
@@ -136,7 +136,7 @@ def create_crud_router(
     @router.delete(id_path, response_model=SuccessResponse)
     async def delete_item(
         id: int,
-        db: AsyncSession = Depends(get_db),
+        db: AsyncSession = Depends(get_db, scope="function"),
         current_user: dict = Depends(auth_dependency),
     ) -> SuccessResponse:
         item = await db.get(model, id)

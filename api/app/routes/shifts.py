@@ -19,7 +19,7 @@ router = APIRouter(prefix="/shifts", tags=["Shifts"])
 
 @router.get("/active", response_model=list[ShiftResponse])
 async def list_active_shifts(
-    db: AsyncSession = Depends(get_db),
+    db: AsyncSession = Depends(get_db, scope="function"),
     current_user: dict = Depends(require_operator),
 ) -> list[ShiftResponse]:
     """List all shifts (operator-accessible, for dashboard display)."""
@@ -32,7 +32,7 @@ async def list_active_shifts(
 @router.get("", response_model=list[ShiftResponse])
 async def list_shifts(
     pagination: PaginationParams = Depends(),
-    db: AsyncSession = Depends(get_db),
+    db: AsyncSession = Depends(get_db, scope="function"),
     current_user: dict = Depends(require_admin),
 ) -> list[ShiftResponse]:
     """List all shifts."""
@@ -49,7 +49,7 @@ async def list_shifts(
 @router.post("", response_model=ShiftResponse, status_code=status.HTTP_201_CREATED)
 async def create_shift(
     data: ShiftCreate,
-    db: AsyncSession = Depends(get_db),
+    db: AsyncSession = Depends(get_db, scope="function"),
     current_user: dict = Depends(require_admin),
 ) -> ShiftResponse:
     """Create a new shift."""
@@ -64,7 +64,7 @@ async def create_shift(
 @router.get("/{shift_id}", response_model=ShiftResponse)
 async def get_shift(
     shift_id: int,
-    db: AsyncSession = Depends(get_db),
+    db: AsyncSession = Depends(get_db, scope="function"),
     current_user: dict = Depends(require_admin),
 ) -> ShiftResponse:
     """Get shift by ID."""
@@ -80,7 +80,7 @@ async def get_shift(
 async def update_shift(
     shift_id: int,
     data: ShiftUpdate,
-    db: AsyncSession = Depends(get_db),
+    db: AsyncSession = Depends(get_db, scope="function"),
     current_user: dict = Depends(require_admin),
 ) -> ShiftResponse:
     """Update shift."""
@@ -102,7 +102,7 @@ async def update_shift(
 @router.delete("/{shift_id}", response_model=SuccessResponse)
 async def delete_shift(
     shift_id: int,
-    db: AsyncSession = Depends(get_db),
+    db: AsyncSession = Depends(get_db, scope="function"),
     current_user: dict = Depends(require_admin),
 ) -> SuccessResponse:
     """Delete shift."""

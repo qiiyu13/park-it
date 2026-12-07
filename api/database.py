@@ -66,6 +66,11 @@ async def get_db() -> AsyncGenerator[AsyncSession, None]:
     """Yield an async database session for FastAPI dependency injection.
 
     Automatically commits on success or rolls back on exception.
+
+    Use as ``Depends(get_db, scope="function")``: FastAPI >= 0.121 otherwise
+    runs the code after ``yield`` once the response is already sent, so a
+    failed commit would reach the client as a success. Routes with side
+    effects (ARQ jobs, Redis publishes) still commit explicitly first.
     """
     async with AsyncSessionLocal() as session:
         try:

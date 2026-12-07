@@ -38,7 +38,7 @@ async def list_transactions(
     payment_method: str | None = Query(None),
     date_from: date | None = Query(None),
     date_to: date | None = Query(None),
-    db: AsyncSession = Depends(get_db),
+    db: AsyncSession = Depends(get_db, scope="function"),
     current_user: dict = Depends(require_operator),
 ) -> TransactionListResponse:
     """List parking transactions with optional filters.
@@ -104,7 +104,7 @@ async def list_transactions(
 @router.get("/{tx_id}", response_model=TransactionListItem)
 async def get_transaction(
     tx_id: int,
-    db: AsyncSession = Depends(get_db),
+    db: AsyncSession = Depends(get_db, scope="function"),
     current_user: dict = Depends(require_operator),
 ) -> TransactionListItem:
     """Get transaction by ID."""

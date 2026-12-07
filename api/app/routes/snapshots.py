@@ -29,7 +29,7 @@ async def list_snapshots(
     q: str | None = Query(None, description="plat / barcode"),
     page: int = Query(1, ge=1),
     page_size: int = Query(24, ge=1, le=200),
-    db: AsyncSession = Depends(get_db),
+    db: AsyncSession = Depends(get_db, scope="function"),
     current_user: dict = Depends(require_operator),
 ) -> dict:
     """Paginated snapshot archive with transaction/gate context."""
@@ -111,7 +111,7 @@ async def list_snapshots(
 @router.get("/{snapshot_id}/image")
 async def get_snapshot_image(
     snapshot_id: int,
-    db: AsyncSession = Depends(get_db),
+    db: AsyncSession = Depends(get_db, scope="function"),
     current_user: dict = Depends(require_operator),
 ) -> FileResponse:
     """Serve snapshot image file by Snapshot DB id."""
@@ -130,7 +130,7 @@ async def get_snapshot_image(
 @router.delete("/{snapshot_id}")
 async def delete_snapshot(
     snapshot_id: int,
-    db: AsyncSession = Depends(get_db),
+    db: AsyncSession = Depends(get_db, scope="function"),
     current_user: dict = Depends(require_admin),
 ) -> dict:
     """Delete one snapshot (file + row) and detach it from transactions."""

@@ -20,7 +20,7 @@ router = APIRouter(prefix="/users", tags=["Users"])
 
 @router.get("/workers", response_model=list[UserResponse])
 async def list_workers(
-    db: AsyncSession = Depends(get_db),
+    db: AsyncSession = Depends(get_db, scope="function"),
     current_user: dict = Depends(require_operator),
 ) -> list[UserResponse]:
     """List active workers (operator/supervisor/admin) for shift handover picker."""
@@ -44,7 +44,7 @@ async def list_workers(
 async def get_users(
     skip: int = 0,
     limit: int = 100,
-    db: AsyncSession = Depends(get_db),
+    db: AsyncSession = Depends(get_db, scope="function"),
     current_user: dict = Depends(require_admin),
 ) -> list[UserResponse]:
     """List all users (admin only)."""
@@ -55,7 +55,7 @@ async def get_users(
 @router.post("", response_model=UserResponse, status_code=status.HTTP_201_CREATED)
 async def create_new_user(
     data: UserCreate,
-    db: AsyncSession = Depends(get_db),
+    db: AsyncSession = Depends(get_db, scope="function"),
     current_user: dict = Depends(require_admin),
 ) -> UserResponse:
     """Create a new user (admin only)."""
@@ -66,7 +66,7 @@ async def create_new_user(
 @router.get("/{user_id}", response_model=UserResponse)
 async def get_user(
     user_id: int,
-    db: AsyncSession = Depends(get_db),
+    db: AsyncSession = Depends(get_db, scope="function"),
     current_user: dict = Depends(require_admin),
 ) -> UserResponse:
     """Get user by ID (admin only)."""
@@ -82,7 +82,7 @@ async def get_user(
 async def update_existing_user(
     user_id: int,
     data: UserUpdate,
-    db: AsyncSession = Depends(get_db),
+    db: AsyncSession = Depends(get_db, scope="function"),
     current_user: dict = Depends(require_admin),
 ) -> UserResponse:
     """Update user (admin only)."""
@@ -98,7 +98,7 @@ async def update_existing_user(
 @router.delete("/{user_id}", response_model=SuccessResponse)
 async def delete_existing_user(
     user_id: int,
-    db: AsyncSession = Depends(get_db),
+    db: AsyncSession = Depends(get_db, scope="function"),
     current_user: dict = Depends(require_admin),
 ) -> SuccessResponse:
     """Delete user (admin only)."""

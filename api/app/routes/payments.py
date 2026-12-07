@@ -118,7 +118,7 @@ async def _audit_payment(
 async def cash_payment(
     request: Request,
     payment: CashPaymentRequest,
-    db: AsyncSession = Depends(get_db),
+    db: AsyncSession = Depends(get_db, scope="function"),
     user: dict = Depends(require_operator),
     x_idempotency_key: str | None = Header(default=None, alias="X-Idempotency-Key"),
 ) -> PaymentResponse:
@@ -166,7 +166,7 @@ async def cash_payment(
 async def rfid_payment(
     request: Request,
     payment: RfidPaymentRequest,
-    db: AsyncSession = Depends(get_db),
+    db: AsyncSession = Depends(get_db, scope="function"),
     user: dict = Depends(require_operator),
     x_idempotency_key: str | None = Header(default=None, alias="X-Idempotency-Key"),
 ) -> PaymentResponse:
@@ -210,7 +210,7 @@ async def rfid_payment(
 async def emoney_deduct(
     request: Request,
     payment: EmoneyDeductRequest,
-    db: AsyncSession = Depends(get_db),
+    db: AsyncSession = Depends(get_db, scope="function"),
     user: dict = Depends(require_operator),
 ) -> PaymentResponse:
     """Initiate e-money deduct. Daemon will publish result via Pub/Sub."""
@@ -244,7 +244,7 @@ async def emoney_deduct(
 async def emoney_result(
     request: Request,
     result: EmoneyResultRequest,
-    db: AsyncSession = Depends(get_db),
+    db: AsyncSession = Depends(get_db, scope="function"),
     user: dict = Depends(require_operator),
 ) -> PaymentResponse:
     """Process e-money deduct result (called by event handler or manually)."""
@@ -305,7 +305,7 @@ async def emoney_result(
 async def rfid_booth(
     request: Request,
     payment: RfidPaymentRequest,
-    db: AsyncSession = Depends(get_db),
+    db: AsyncSession = Depends(get_db, scope="function"),
     api_key: str = Depends(require_api_key),
 ) -> PaymentResponse:
     """Process RFID member exit triggered by booth_bridge UHF reader (machine-to-machine)."""
@@ -340,7 +340,7 @@ async def rfid_booth(
 async def emoney_booth_result(
     request: Request,
     result: EmoneyResultRequest,
-    db: AsyncSession = Depends(get_db),
+    db: AsyncSession = Depends(get_db, scope="function"),
     api_key: str = Depends(require_api_key),
 ) -> PaymentResponse:
     """Process e-money deduct result from booth bridge (machine-to-machine)."""
@@ -399,7 +399,7 @@ async def emoney_booth_result(
 async def lookup_transaction(
     request: Request,
     lookup: TransactionLookupRequest,
-    db: AsyncSession = Depends(get_db),
+    db: AsyncSession = Depends(get_db, scope="function"),
     user: dict = Depends(require_operator),
 ) -> TransactionLookupResponse:
     """Look up an active transaction by barcode, card, or plate."""
@@ -438,7 +438,7 @@ async def lookup_transaction(
 @router.post("/calculate-fee", response_model=CalculateFeeResponse)
 async def calculate_fee_endpoint(
     req: CalculateFeeRequest,
-    db: AsyncSession = Depends(get_db),
+    db: AsyncSession = Depends(get_db, scope="function"),
     user: dict = Depends(require_operator),
 ) -> CalculateFeeResponse:
     """Recalculate fee for an active transaction with optional vehicle type override."""

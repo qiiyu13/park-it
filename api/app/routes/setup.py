@@ -110,7 +110,7 @@ def _clear_setup_cookie(response: Response) -> None:
 
 async def require_setup_or_admin(
     request: Request,
-    db: AsyncSession = Depends(get_db),
+    db: AsyncSession = Depends(get_db, scope="function"),
 ) -> tuple[SetupSession | None, dict[str, Any] | None]:
     """Allow the request if either a valid setup-session cookie OR admin JWT is present."""
     cookie = request.cookies.get(SETUP_COOKIE_NAME)
@@ -132,7 +132,7 @@ async def require_setup_or_admin(
 @router.get("/state", response_model=SetupStateResponse)
 async def get_state(
     request: Request,
-    db: AsyncSession = Depends(get_db),
+    db: AsyncSession = Depends(get_db, scope="function"),
 ) -> SetupStateResponse:
     """Wizard bootstrapping endpoint. Public (no auth)."""
     complete = await setup_complete_q(db)
@@ -157,7 +157,7 @@ async def get_state(
 async def redeem_token(
     body: RedeemTokenRequest,
     response: Response,
-    db: AsyncSession = Depends(get_db),
+    db: AsyncSession = Depends(get_db, scope="function"),
 ) -> SuccessResponse:
     """Validate installer-written token and issue setup session cookie."""
     disk_token = read_setup_token()
@@ -246,7 +246,7 @@ async def create_admin(
     body: CreateAdminRequest,
     response: Response,
     request: Request,
-    db: AsyncSession = Depends(get_db),
+    db: AsyncSession = Depends(get_db, scope="function"),
 ) -> UserResponse:
     """Create first admin during wizard. Refused if any admin already exists.
 
@@ -289,7 +289,7 @@ async def create_admin(
 async def setup_admin_session(
     request: Request,
     response: Response,
-    db: AsyncSession = Depends(get_db),
+    db: AsyncSession = Depends(get_db, scope="function"),
 ) -> UserResponse:
     """Issue an admin JWT to a valid setup session.
 
@@ -372,7 +372,7 @@ async def preflight(
 async def save_state(
     body: SetupStateUpdate,
     request: Request,
-    db: AsyncSession = Depends(get_db),
+    db: AsyncSession = Depends(get_db, scope="function"),
 ) -> SuccessResponse:
     """Persist a wizard step's data for resume across reloads."""
     cookie = request.cookies.get(SETUP_COOKIE_NAME)
@@ -389,7 +389,7 @@ async def save_state(
 @router.get("/session", response_model=dict)
 async def read_session(
     request: Request,
-    db: AsyncSession = Depends(get_db),
+    db: AsyncSession = Depends(get_db, scope="function"),
 ) -> dict:
     """Return current session state for resume."""
     cookie = request.cookies.get(SETUP_COOKIE_NAME)
@@ -455,7 +455,7 @@ async def detect_serial(
 @router.post("/test-device", response_model=TestDeviceResponse)
 async def test_device(
     body: TestDeviceRequest,
-    db: AsyncSession = Depends(get_db),
+    db: AsyncSession = Depends(get_db, scope="function"),
     auth=Depends(require_setup_or_admin),
 ) -> TestDeviceResponse:
     """Probe serial port / TCP endpoint / ping target — returns latency or error."""
@@ -658,7 +658,7 @@ async def _wait_event(channel: str, want_type: str, timeout: float) -> tuple[boo
 @router.post("/test-gate", response_model=TestGateResponse)
 async def test_gate(
     body: TestGateRequest,
-    db: AsyncSession = Depends(get_db),
+    db: AsyncSession = Depends(get_db, scope="function"),
     auth=Depends(require_setup_or_admin),
 ) -> TestGateResponse:
     """End-to-end gate test: publish open command, wait for gate_opened ACK.
@@ -745,7 +745,7 @@ async def write_udev(
 @router.post("/topology", response_model=SuccessResponse)
 async def apply_topology(
     body: TopologyApplyRequest,
-    db: AsyncSession = Depends(get_db),
+    db: AsyncSession = Depends(get_db, scope="function"),
     auth=Depends(require_setup_or_admin),
 ) -> SuccessResponse:
     """Bulk-create gates so subsequent steps can configure each one."""
@@ -793,7 +793,7 @@ async def apply_topology(
 async def finalize(
     request: Request,
     response: Response,
-    db: AsyncSession = Depends(get_db),
+    db: AsyncSession = Depends(get_db, scope="function"),
     auth=Depends(require_setup_or_admin),
 ) -> FinalizeResponse:
     """Run enable-gate-daemons.sh, flip setup_complete=true, delete session."""
