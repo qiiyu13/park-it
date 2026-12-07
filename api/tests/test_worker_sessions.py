@@ -313,3 +313,38 @@ class TestPerWorkerLogin:
         closed = await svc.close_by_logout(db_session, session.id, a.id)
         assert (closed.status, closed.end_type) == ("COMPLETED", "LOGOUT")
         assert (await svc.close_by_logout(db_session, session.id, a.id)).status == "COMPLETED"
+
+
+class TestOneOpenSessionPerGate:
+    async def test_concurrent_second_open_session_is_409(self, db_session: AsyncSession):
+        """The partial unique index turns a check-in race into a 409, not a 2nd row."""
+        from api.app.models.worker_session import WorkerSession
+
+        gate = await _gate(db_session)
+        first, second = await _worker(db_session), await _worker(db_session)
+        await _check_in(db_session, gate, first)
+        gate_id, first_id = gate.id, first.id  # rollback expires the ORM objects
+        db_session.add(
+            WorkerSession(
+                worker_id=second.id, gate_id=gate_id, date=svc._today(),
+                status="ACTIVE", started_at=datetime.now(UTC),
+            )
+        )
+        with pytest.raises(HTTPException) as exc:
+            await svc._commit_new_session(db_session)
+        assert exc.value.status_code == 409
+        active = await svc.get_active_session(db_session, gate_id)
+        assert active is not None and active.worker_id == first_id
+
+    async def test_handover_keeps_single_open_session(self, db_session: AsyncSession):
+        gate = await _gate(db_session)
+        out_w, in_w = await _worker(db_session), await _worker(db_session)
+        session = await _check_in(db_session, gate, out_w)
+        await svc.confirm_outgoing(db_session, session.id)
+        new = await svc.confirm_incoming(db_session, session.id, in_w.id)
+        assert new.status == "ACTIVE"
+
+    def test_today_is_facility_local_date(self, monkeypatch):
+        # 18:30 UTC on Dec 6 is 01:30 WIB on Dec 7.
+        monkeypatch.setattr(svc, "_now", lambda: datetime(2026, 12, 6, 18, 30, tzinfo=UTC))
+        assert svc._today() == date(2026, 12, 7)
