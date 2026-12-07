@@ -109,3 +109,24 @@ async def test_sigterm_shutdown_resets_controller_link(monkeypatch):
 
     link.abort.assert_called_once()
     assert daemon.controller is None
+
+
+async def test_sigterm_while_waiting_for_redis_still_resets_link(monkeypatch):
+    """SIGTERM before Redis is up must still reach the RST cleanup."""
+    import asyncio
+
+    import daemons.base as base
+
+    daemon = _daemon()
+    link = MagicMock()
+    daemon.controller = link
+    daemon._connect_controller = AsyncMock()
+    redis = MagicMock(ping=AsyncMock(side_effect=ConnectionError("down")), aclose=AsyncMock())
+    monkeypatch.setattr(base.aioredis, "from_url", lambda *a, **k: redis)
+
+    task = asyncio.create_task(daemon.run())
+    await asyncio.sleep(0.05)
+    daemon._request_shutdown()
+    await asyncio.wait_for(task, timeout=2)
+
+    link.abort.assert_called_once()

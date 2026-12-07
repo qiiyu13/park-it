@@ -334,3 +334,55 @@ class TestGracefulShutdown:
         await test_daemon.stop()
         await asyncio.wait_for(run_task, timeout=1.0)
         assert test_daemon._fake_redis.closed is True
+
+
+class TestSelfHealing:
+    """Redis failures must not silently end a daemon loop."""
+
+    @pytest.mark.asyncio
+    async def test_nogroup_recreates_consumer_group(self, test_daemon, monkeypatch) -> None:
+        from unittest.mock import AsyncMock, MagicMock
+
+        import daemons.base as base
+
+        test_daemon._running = True
+        test_daemon._redis = MagicMock(
+            xautoclaim=AsyncMock(return_value=("0-0", [], [])),
+            xreadgroup=AsyncMock(side_effect=base.aioredis.ResponseError("NOGROUP No such key")),
+        )
+        test_daemon._ensure_consumer_group = AsyncMock()
+
+        async def stop_after_one(_s: float) -> None:
+            test_daemon._running = False
+
+        monkeypatch.setattr(base.asyncio, "sleep", stop_after_one)
+        await test_daemon._consume_commands()
+        test_daemon._ensure_consumer_group.assert_awaited_once()
+
+    @pytest.mark.asyncio
+    async def test_config_watcher_survives_redis_error(self, test_daemon, monkeypatch) -> None:
+        from unittest.mock import AsyncMock, MagicMock
+
+        import daemons.base as base
+
+        subscribes = []
+
+        def make_pubsub() -> MagicMock:
+            async def subscribe(_channel: str) -> None:
+                subscribes.append(1)
+                if len(subscribes) == 1:
+                    raise ConnectionError("redis blip")
+                test_daemon._running = False
+
+            return MagicMock(
+                subscribe=subscribe,
+                get_message=AsyncMock(return_value=None),
+                unsubscribe=AsyncMock(),
+                aclose=AsyncMock(),
+            )
+
+        test_daemon._running = True
+        test_daemon._redis = MagicMock(pubsub=make_pubsub)
+        monkeypatch.setattr(base.asyncio, "sleep", AsyncMock())
+        await test_daemon._config_event_loop()
+        assert len(subscribes) == 2

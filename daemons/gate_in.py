@@ -12,6 +12,7 @@ from __future__ import annotations
 import asyncio
 import contextlib
 import time
+from datetime import UTC, datetime
 from typing import Any
 
 from daemons.base import BaseDaemon
@@ -47,6 +48,18 @@ logger = get_logger(__name__)
 # setting only if some firmware turns out to be slower.
 CONTROLLER_SILENCE_S = 30.0
 
+# WAITING_INPUT with IN1 released this long = the vehicle left (momentary
+# sensors never trigger the >2s "backed up" path). ponytail: fixed constant.
+WAITING_INPUT_IDLE_S = 20.0
+
+# open_gate / print_ticket_then_open older than this are for a vehicle that is
+# long gone (reclaimed, or queued while the daemon was down): ACK and drop.
+STALE_COMMAND_S = 15.0
+_GATE_OPEN_COMMANDS = ("open_gate", "print_ticket_then_open")
+
+# A frame never exceeds a few hundred bytes; a bigger buffer is line noise.
+RSS_BUFFER_MAX = 4096
+
 # State constants
 STATE_IDLE = "IDLE"
 STATE_WAITING_INPUT = "WAITING_INPUT"
@@ -75,7 +88,12 @@ class GateInDaemon(BaseDaemon):
         self._poll_task: asyncio.Task | None = None
         self._validating_task: asyncio.Task | None = None
         self._processing_task: asyncio.Task | None = None
+        self._pass_task: asyncio.Task | None = None
         self._in1_on = False
+        self._in1_off_at = 0.0
+        # Seed _in1_on from the first STAT reply after a (re)connect: a car
+        # already on IN1 sent its IN1ON before we were listening.
+        self._seed_in1_from_stat = False
         # Momentary-button installs release IN1 immediately, so IN2 (ticket
         # button) must not depend on _in1_on alone: remember when IN1 last
         # fired and treat IN2 within this window as "vehicle present".
@@ -115,8 +133,12 @@ class GateInDaemon(BaseDaemon):
     # ------------------------------------------------------------------
 
     async def run(self) -> None:
-        await self._connect_controller()
-        await super().run()
+        try:
+            await self._connect_controller()
+            await super().run()
+        finally:
+            # Any exit path (incl. a crash during startup) RSTs the link.
+            await self._disconnect_controller()
 
     async def _on_started(self) -> None:
         if self.state != STATE_IDLE:
@@ -157,30 +179,41 @@ class GateInDaemon(BaseDaemon):
 
     async def _connect_controller(self) -> None:
         protocol = self.config.get("protocol", "compass")
+        signature = self._connection_signature()
+        link: CompassTransport | SerialTransport
+        if protocol == "serial":
+            device = self.config.get("controller_device")
+            baudrate = self.config.get("controller_baudrate", 9600)
+            if not device:
+                logger.warning("no_controller_config", gate_id=self.gate_id, protocol=protocol)
+                return
+            link = SerialTransport(device, baudrate)
+            where: dict[str, Any] = {"device": device, "baudrate": baudrate}
+        else:
+            host = self.config.get("controller_host")
+            port = self.config.get("controller_port")
+            if not host or not port:
+                logger.warning("no_controller_config", gate_id=self.gate_id, protocol=protocol)
+                return
+            link = CompassTransport(host, port)
+            where = {"host": host, "port": port}
         try:
-            if protocol == "serial":
-                device = self.config.get("controller_device")
-                baudrate = self.config.get("controller_baudrate", 9600)
-                if not device:
-                    logger.warning("no_controller_config", gate_id=self.gate_id, protocol=protocol)
-                    return
-                self.controller = SerialTransport(device, baudrate)
-                self.controller.connect(timeout=5.0)
-                self._last_rx = time.monotonic()
-                logger.info("controller_connected", gate_id=self.gate_id, device=device, baudrate=baudrate)
-            else:
-                host = self.config.get("controller_host")
-                port = self.config.get("controller_port")
-                if not host or not port:
-                    logger.warning("no_controller_config", gate_id=self.gate_id, protocol=protocol)
-                    return
-                self.controller = CompassTransport(host, port)
-                self.controller.connect(timeout=5.0)
-                self._last_rx = time.monotonic()
-                logger.info("controller_connected", gate_id=self.gate_id, host=host, port=port)
+            # Thread: a 5s connect timeout must not freeze the event loop.
+            await asyncio.to_thread(link.connect, timeout=5.0)
         except Exception as e:
             logger.error("controller_connect_failed", gate_id=self.gate_id, error=str(e))
-            self.controller = None
+            link.abort()
+            return
+        if signature != self._connection_signature():
+            # Admin moved the controller while we were dialling the old one.
+            link.abort()
+            return
+        # Publish only a connected link: a disconnect (config edit) racing the
+        # threaded connect must never be left holding a half-built transport.
+        self.controller = link
+        self._last_rx = time.monotonic()
+        self._seed_in1_from_stat = True
+        logger.info("controller_connected", gate_id=self.gate_id, **where)
 
     async def _disconnect_controller(self) -> None:
         if self.controller:
@@ -286,6 +319,7 @@ class GateInDaemon(BaseDaemon):
         while self._running:
             try:
                 await asyncio.sleep(5)
+                await self._check_waiting_input_timeout()
                 if self.controller and self.controller.is_connected():
                     await self._send_controller_command(cmd_stat())
             except asyncio.CancelledError:
@@ -293,28 +327,53 @@ class GateInDaemon(BaseDaemon):
             except Exception as e:
                 logger.debug("controller_heartbeat_error", gate_id=self.gate_id, error=str(e))
 
+    async def _check_waiting_input_timeout(self) -> None:
+        if (
+            self.state == STATE_WAITING_INPUT
+            and not self._in1_on
+            and time.monotonic() - self._in1_off_at > WAITING_INPUT_IDLE_S
+        ):
+            logger.info("waiting_input_timeout_reset", gate_id=self.gate_id)
+            self._ticket_armed = False
+            await self._transition(STATE_IDLE)
+            await self._display()
+
     async def _setup_rss(self) -> None:
         async with self._controller_lock:
             controller = self.controller
             if not (controller and controller.is_connected()):
                 return
-            controller.send(cmd_rss(interval_100ms=2))
+            await asyncio.to_thread(controller.send, cmd_rss(interval_100ms=2))
         logger.info("rss_configured", gate_id=self.gate_id)
+        # Ask for the input bits now so a car already on IN1 is seen at once.
+        await self._send_controller_command(cmd_stat())
 
     async def _rss_listener(self) -> None:
         await self._setup_rss()
         buffer = b""
         reconnect_delay = 1.0
+        # Backoff resets only once a link has delivered data: a controller
+        # that accepts then drops the socket must not be re-dialled in a
+        # tight loop.
+        got_data = True
         while self._running:
             try:
                 if self.controller and self.controller.is_connected():
-                    reconnect_delay = 1.0
                     controller = self.controller
                     chunk = await controller.recv_async(timeout=0.5)
                     if chunk:
                         self._last_rx = time.monotonic()
+                        got_data = True
+                        reconnect_delay = 1.0
                         buffer += chunk
                         buffer = await self._process_rss_buffer(buffer)
+                        if len(buffer) > RSS_BUFFER_MAX:
+                            logger.warning(
+                                "rss_buffer_overflow_dropped",
+                                gate_id=self.gate_id,
+                                size=len(buffer),
+                            )
+                            buffer = b""
                     elif (
                         isinstance(controller, CompassTransport)
                         and controller.is_connected()
@@ -338,10 +397,14 @@ class GateInDaemon(BaseDaemon):
                     logger.warning(
                         "rss_controller_down_reconnecting",
                         gate_id=self.gate_id,
-                        next_retry_s=reconnect_delay,
+                        next_retry_s=0 if got_data else reconnect_delay,
                         reason=getattr(self.controller, "last_error", None),
                     )
                     await self._disconnect_controller()
+                    if not got_data:
+                        await asyncio.sleep(reconnect_delay)
+                        reconnect_delay = min(reconnect_delay * 2, 30.0)
+                    got_data = False
                     await self._connect_controller()
                     if self.controller and self.controller.is_connected():
                         await self._setup_rss()
@@ -350,10 +413,6 @@ class GateInDaemon(BaseDaemon):
                         self._cb_fail_count = 0
                         self._cb_open_until = 0.0
                         logger.info("rss_controller_reconnected", gate_id=self.gate_id)
-                        reconnect_delay = 1.0
-                    else:
-                        await asyncio.sleep(reconnect_delay)
-                        reconnect_delay = min(reconnect_delay * 2, 30.0)
             except asyncio.CancelledError:
                 logger.debug("rss_listener_cancelled", gate_id=self.gate_id)
                 raise
@@ -383,39 +442,12 @@ class GateInDaemon(BaseDaemon):
             return
 
         if "IN1ON" in text:
-            self._in1_on = True
-            self._last_in1_at = time.monotonic()
-            logger.info(
-                "input_event", gate_id=self.gate_id, input="IN1",
-                state=self.state, loop_occupied=self._loop_occupied,
-            )
-            if (
-                self._loop_occupied
-                and self._lane_reset_mode == "time"
-                and time.monotonic() - self._last_in3_at > self._lane_reset_seconds
-            ):
-                # Missed timer task (e.g. daemon hiccup): don't leave the lane
-                # latched forever. Only safe in pure timer mode.
-                self._loop_occupied = False
-                self._loop_timer_done = False
-                self._loop_in3off = False
-                logger.info(
-                    "loop_auto_cleared",
-                    gate_id=self.gate_id,
-                    seconds=self._lane_reset_seconds,
-                    mode=self._lane_reset_mode,
-                )
-            if self._loop_occupied:
-                logger.info("in1_ignored_loop_occupied", gate_id=self.gate_id)
-                await self._send_controller_command(cmd_ack("IN1ON"))
-                return
             await self._send_controller_command(cmd_ack("IN1ON"))
-            if self.state == STATE_IDLE:
-                self._ticket_armed = True
-                await self._on_vehicle_detected()
+            await self._on_in1_on()
 
         elif "IN1OFF" in text:
             self._in1_on = False
+            self._in1_off_at = time.monotonic()
             logger.info("input_event", gate_id=self.gate_id, input="IN1OFF", state=self.state)
             await self._send_controller_command(cmd_ack("IN1OFF"))
             # A momentary button releases within milliseconds — don't treat
@@ -480,7 +512,7 @@ class GateInDaemon(BaseDaemon):
             await self._send_controller_command(cmd_ack("IN3OFF"))
             logger.info("input_event", gate_id=self.gate_id, input="IN3_LOOP_OFF", state=self.state)
             self._loop_in3off = True
-            self._maybe_clear_loop()
+            await self._maybe_clear_loop()
 
         elif "IN4ON" in text:
             # IN4 = help button. Never touches the transaction or the barrier.
@@ -493,6 +525,17 @@ class GateInDaemon(BaseDaemon):
 
         else:
             parsed = parse_stat(msg)
+            if self._seed_in1_from_stat and "STAT" in parsed["raw"]:
+                # First STAT reply after a (re)connect: a car already on IN1
+                # sent its IN1ON while we were not listening.
+                self._seed_in1_from_stat = False
+                if parsed["in1"] and not self._in1_on and self.state == STATE_IDLE:
+                    logger.info("in1_seeded_from_stat", gate_id=self.gate_id)
+                    await self._on_in1_on()
+                elif not parsed["in1"] and self._in1_on:
+                    # IN1OFF was lost with the old link.
+                    self._in1_on = False
+                    self._in1_off_at = time.monotonic()
             if parsed["wiegand_w"] or parsed["wiegand_x"]:
                 logger.info(
                     "wiegand_diag",
@@ -519,6 +562,41 @@ class GateInDaemon(BaseDaemon):
     # ------------------------------------------------------------------
     # State transition handlers
     # ------------------------------------------------------------------
+
+    async def _on_in1_on(self) -> None:
+        """Vehicle on the IN1 sensor (RSS IN1ON, or seeded from STAT)."""
+        self._in1_on = True
+        self._last_in1_at = time.monotonic()
+        logger.info(
+            "input_event", gate_id=self.gate_id, input="IN1",
+            state=self.state, loop_occupied=self._loop_occupied,
+        )
+        if (
+            self._loop_occupied
+            and self._lane_reset_mode == "time"
+            and time.monotonic() - self._last_in3_at > self._lane_reset_seconds
+        ):
+            # Missed timer task (e.g. daemon hiccup): don't leave the lane
+            # latched forever. Only safe in pure timer mode.
+            self._loop_occupied = False
+            self._loop_timer_done = False
+            self._loop_in3off = False
+            logger.info(
+                "loop_auto_cleared",
+                gate_id=self.gate_id,
+                seconds=self._lane_reset_seconds,
+                mode=self._lane_reset_mode,
+            )
+        if self._loop_occupied:
+            # _maybe_clear_loop picks this vehicle up once the latch clears.
+            logger.info("in1_ignored_loop_occupied", gate_id=self.gate_id)
+            return
+        if self.state == STATE_IDLE:
+            self._ticket_armed = True
+            await self._on_vehicle_detected()
+        elif self.state == STATE_WAITING_INPUT:
+            # Re-trigger while waiting (e.g. after a processing timeout).
+            self._ticket_armed = True
 
     async def _on_vehicle_detected(self) -> None:
         """Vehicle at sensor — go straight to WAITING_INPUT, no gate close."""
@@ -560,18 +638,23 @@ class GateInDaemon(BaseDaemon):
         )
         logger.info("help_button_called", gate_id=self.gate_id, state=self.state)
 
+    @staticmethod
+    def _cancel_task(task: asyncio.Task | None) -> None:
+        if task and not task.done() and task is not asyncio.current_task():
+            task.cancel()
+
     async def _on_ticket_button_pressed(self) -> None:
         """Cash button pressed — notify API to create transaction and print."""
         await self._transition(STATE_PROCESSING)
-        await self.publish_event(
-            BaseEvent(event_type="ticket_button_pressed", gate_id=self.gate_id)
-        )
-        # PROCESSING is escapeless otherwise: the event is at-most-once
-        # Pub/Sub, IN1/IN2/IN4 are ignored in this state, and nothing
-        # publishes reset — a lost event would leave the gate dead until
-        # `systemctl restart` while the heartbeat reports healthy.
+        # PROCESSING is escapeless otherwise: IN1/IN2/IN4 are ignored in this
+        # state and nothing publishes reset — a lost event would leave the
+        # gate dead. Armed BEFORE publishing so a Redis error cannot skip it.
+        self._cancel_task(self._processing_task)
         self._processing_task = self._spawn_tracked(
             self._processing_timeout(), name="processing_timeout"
+        )
+        await self.publish_event(
+            BaseEvent(event_type="ticket_button_pressed", gate_id=self.gate_id)
         )
 
     async def _processing_timeout(self) -> None:
@@ -579,11 +662,18 @@ class GateInDaemon(BaseDaemon):
         await asyncio.sleep(timeout)
         if self.state == STATE_PROCESSING:
             logger.warning("processing_timeout_reset", gate_id=self.gate_id)
-            await self.publish_event(
-                BaseEvent(event_type="processing_timeout", gate_id=self.gate_id)
-            )
-            await self._transition(STATE_IDLE)
-            await self._display()
+            with contextlib.suppress(Exception):
+                await self.publish_event(
+                    BaseEvent(event_type="processing_timeout", gate_id=self.gate_id)
+                )
+            if self._in1_on:
+                # Car still waiting at the button: let the driver press again.
+                self._ticket_armed = True
+                await self._transition(STATE_WAITING_INPUT)
+                await self._display("Selamat Datang", "Tombol/Tempel Kartu")
+            else:
+                await self._transition(STATE_IDLE)
+                await self._display()
 
     async def _on_rfid_card_read(self, card_number: str, channel: str) -> None:
         """Wiegand card read — notify API to validate member."""
@@ -596,7 +686,10 @@ class GateInDaemon(BaseDaemon):
                 channel=channel,
             )
         )
-        self._validating_task = self._spawn_tracked(self._validating_timeout(), name="validating_timeout")
+        self._cancel_task(self._validating_task)
+        self._validating_task = self._spawn_tracked(
+            self._validating_timeout(), name="validating_timeout"
+        )
 
     async def _validating_timeout(self) -> None:
         timeout = self.config.get("gate_open_timeout_s") or 10
@@ -608,10 +701,17 @@ class GateInDaemon(BaseDaemon):
 
     async def _on_gate_opened(self) -> None:
         await self._transition(STATE_OPENING)
+        # Leaving PROCESSING/VALIDATING: their timeouts must not fire into the
+        # next vehicle's cycle. Same for a previous pass timer.
+        self._cancel_task(self._processing_task)
+        self._cancel_task(self._validating_task)
+        self._cancel_task(self._pass_task)
+        self._pass_task = self._spawn_tracked(
+            self._vehicle_pass_timer(), name="vehicle_pass_timer"
+        )
         await self.publish_event(
             BaseEvent(event_type="gate_opened", gate_id=self.gate_id)
         )
-        self._spawn_tracked(self._vehicle_pass_timer(), name="vehicle_pass_timer")
 
     async def _vehicle_pass_timer(self) -> None:
         await asyncio.sleep(self.config.get("gate_open_timeout_s") or 10)
@@ -633,7 +733,7 @@ class GateInDaemon(BaseDaemon):
         if self._lane_reset_mode != "in3off":
             self._schedule_loop_clear()
         else:
-            self._maybe_clear_loop()
+            await self._maybe_clear_loop()
 
     def _schedule_loop_clear(self) -> None:
         self._spawn_tracked(self._clear_loop_after_delay(), name="loop_clear")
@@ -641,9 +741,9 @@ class GateInDaemon(BaseDaemon):
     async def _clear_loop_after_delay(self) -> None:
         await asyncio.sleep(self._lane_reset_seconds)
         self._loop_timer_done = True
-        self._maybe_clear_loop()
+        await self._maybe_clear_loop()
 
-    def _maybe_clear_loop(self) -> None:
+    async def _maybe_clear_loop(self) -> None:
         """Release the IN3 latch according to lane_reset_mode."""
         if not self._loop_occupied:
             return
@@ -664,14 +764,43 @@ class GateInDaemon(BaseDaemon):
             seconds=self._lane_reset_seconds,
             mode=mode,
         )
+        if self._in1_on and self.state == STATE_IDLE:
+            # Next car arrived while the latch was set; its IN1ON was ACKed
+            # and dropped then, so start its cycle now.
+            self._ticket_armed = True
+            await self._on_vehicle_detected()
 
     # ------------------------------------------------------------------
     # Command handlers (from Redis Streams)
     # ------------------------------------------------------------------
 
+    @staticmethod
+    def _command_age_s(command_data: dict[str, str]) -> float | None:
+        """Seconds since the API issued the command (None if unknown)."""
+        try:
+            issued = datetime.fromisoformat(command_data["timestamp"])
+        except (KeyError, TypeError, ValueError):
+            return None
+        if issued.tzinfo is None:
+            issued = issued.replace(tzinfo=UTC)
+        return (datetime.now(UTC) - issued).total_seconds()
+
     async def handle_command(self, command_data: dict[str, str]) -> bool:
         command_type = command_data.get("command_type", "")
         logger.info("gate_in_command", gate_id=self.gate_id, command_type=command_type)
+        if command_type in _GATE_OPEN_COMMANDS:
+            age = self._command_age_s(command_data)
+            if age is not None and age > STALE_COMMAND_S:
+                # Reclaimed or queued while the daemon was down: the vehicle it
+                # was for is gone. Opening now would let the wrong car through.
+                logger.error(
+                    "stale_command_dropped",
+                    gate_id=self.gate_id,
+                    command_type=command_type,
+                    age_s=round(age, 1),
+                    barcode=command_data.get("barcode"),
+                )
+                return True
         try:
             if command_type == "open_gate":
                 # Always ACK: a hard-down open is reported via the gate_open_failed
@@ -712,7 +841,8 @@ class GateInDaemon(BaseDaemon):
             return True
         except Exception as e:
             logger.error("command_error", gate_id=self.gate_id, command_type=command_type, error=str(e))
-            return False
+            # Gate-open commands are never redelivered (see open_gate above).
+            return command_type in _GATE_OPEN_COMMANDS
 
     async def _cmd_open_gate(self) -> bool:
         """Open the gate. Returns False if the relay never fired (after inline
@@ -769,10 +899,11 @@ class GateInDaemon(BaseDaemon):
 
     async def _cmd_print_ticket(
         self, barcode: str, gate_name: str, print_config: dict[str, Any] | None = None
-    ) -> None:
+    ) -> bool:
+        """Hand the ticket to the print worker. False if it could not be queued."""
         if not self.has_ticket_printer:
             logger.info("print_ticket_skipped_disabled", gate_id=self.gate_id, barcode=barcode)
-            return
+            return False
         logger.info("print_ticket_commanded", gate_id=self.gate_id, barcode=barcode)
         try:
             from shared.redis import get_arq_redis
@@ -785,8 +916,10 @@ class GateInDaemon(BaseDaemon):
                 print_config=print_config,
                 _job_id=f"print_ticket:{barcode}",
             )
+            return True
         except Exception as e:
             logger.error("print_ticket_enqueue_failed", gate_id=self.gate_id, error=str(e))
+            return False
 
     async def _cmd_print_ticket_then_open(self, barcode: str, gate_name: str) -> bool:
         """Print-first cash entry flow. Gate ALWAYS opens — never trap a vehicle.
@@ -818,11 +951,18 @@ class GateInDaemon(BaseDaemon):
             printer_mode = "CONTROLLER_PASSTHROUGH"
             if ip:
                 try:
-                    with socket.create_connection((ip, int(port)), timeout=1.0):
-                        printer_mode = "NETWORK"
+                    # Thread: a 1s connect timeout must not freeze the loop.
+                    sock = await asyncio.to_thread(
+                        socket.create_connection, (ip, int(port)), timeout=1.0
+                    )
+                    sock.close()
+                    printer_mode = "NETWORK"
                 except OSError:
-                    pass
-            if printer_mode == "CONTROLLER_PASSTHROUGH" and serial_dev:
+                    # A network printer is configured but unreachable. PR3
+                    # into the controller would print nothing and report
+                    # success; only a local serial/USB device may stand in.
+                    printer_mode = "UNAVAILABLE"
+            if printer_mode in ("CONTROLLER_PASSTHROUGH", "UNAVAILABLE") and serial_dev:
                 try:
                     if str(serial_dev).startswith("/dev/usb/lp") and _Path(serial_dev).exists():
                         printer_mode = "USB"
@@ -832,15 +972,17 @@ class GateInDaemon(BaseDaemon):
                     pass
             logger.info("printer_mode_auto_resolved", gate_id=self.gate_id, mode=printer_mode)
         try:
-            if printer_mode in ("NETWORK", "SERIAL", "USB"):
+            if printer_mode == "UNAVAILABLE":
+                logger.error("cash_ticket_printer_unreachable", gate_id=self.gate_id, barcode=barcode)
+            elif printer_mode in ("NETWORK", "SERIAL", "USB"):
                 # The physical printer is not behind the controller. Only the
                 # print worker knows how to talk to it (python-escpos / serial),
                 # so hand the job over instead of sending PR3 into the PCLess.
-                await self._cmd_print_ticket(
+                print_success = await self._cmd_print_ticket(
                     barcode, gate_name, self._worker_print_config(printer_mode)
                 )
-                await asyncio.sleep(2.0)
-                print_success = True
+                if print_success:
+                    await asyncio.sleep(2.0)
                 logger.info(
                     "cash_ticket_handed_to_worker",
                     gate_id=self.gate_id,
@@ -858,16 +1000,21 @@ class GateInDaemon(BaseDaemon):
                     gate_name=gate_name,
                     location_name=site,
                 )
-                await self._send_controller_command(cmd_pr3(escpos_data))
-                await asyncio.sleep(1.5)
-                print_success = True
-                logger.info("cash_ticket_printed", gate_id=self.gate_id, barcode=barcode)
+                print_success = await self._send_controller_command(cmd_pr3(escpos_data))
+                if print_success:
+                    await asyncio.sleep(1.5)
+                    logger.info("cash_ticket_printed", gate_id=self.gate_id, barcode=barcode)
         except Exception as e:
             logger.error("cash_ticket_print_failed", gate_id=self.gate_id, barcode=barcode, error=str(e))
 
         if not print_success:
             await self._send_controller_command(cmd_ds("CATAT NOMOR:", barcode))
-            await self.publish_event(BaseEvent(event_type="print_failed_alert", gate_id=self.gate_id))
+            try:
+                await self.publish_event(
+                    BaseEvent(event_type="print_failed_alert", gate_id=self.gate_id)
+                )
+            except Exception as e:  # the gate must still open
+                logger.error("print_failed_alert_publish_error", gate_id=self.gate_id, error=str(e))
             await asyncio.sleep(3)
             if audio_cfg.get("enabled", True):
                 await self._cmd_play_audio(audio_cfg.get("error_track", 11))

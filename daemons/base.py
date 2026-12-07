@@ -7,12 +7,14 @@ heartbeat, and state persistence/recovery.
 from __future__ import annotations
 
 import asyncio
+import contextlib
 import json
 import signal
 import uuid
 from abc import ABC, abstractmethod
+from collections.abc import Awaitable, Callable
 from datetime import UTC, datetime
-from typing import Any, Awaitable, Callable
+from typing import Any
 
 import redis.asyncio as aioredis
 
@@ -96,11 +98,35 @@ class BaseDaemon(ABC):
             health_check_interval=30,
         )
 
-        # Redis may not be reachable at boot (broker still starting). Retry
-        # state recovery + consumer-group creation with backoff so the daemon
-        # comes up cleanly without a systemd restart loop.
-        await self._wait_for_redis_then_init()
+        # Signal handlers first: a SIGTERM while waiting for Redis must still
+        # reach the cleanup below (controller RST), not kill the process.
+        loop = asyncio.get_running_loop()
+        for sig in (signal.SIGTERM, signal.SIGINT):
+            loop.add_signal_handler(sig, self._request_shutdown)
 
+        try:
+            # Redis may not be reachable at boot (broker still starting). Retry
+            # state recovery + consumer-group creation with backoff so the daemon
+            # comes up cleanly without a systemd restart loop.
+            await self._wait_for_redis_then_init()
+            if not self._shutdown_event.is_set():
+                await self._run_until_shutdown()
+        finally:
+            # Release hardware before the process exits. Without this a systemd
+            # restart closes sockets implicitly (FIN), which a single-client
+            # controller may hold on to and then refuse the restarted daemon.
+            try:
+                await self._on_shutdown()
+            except Exception as e:
+                logger.error("daemon_shutdown_hook_error", gate_id=self.gate_id, error=str(e))
+
+            if self._redis:
+                await self._redis.aclose()
+                self._redis = None
+
+            logger.info("daemon_stopped", gate_id=self.gate_id)
+
+    async def _run_until_shutdown(self) -> None:
         self._running = True
         logger.info(
             "daemon_starting",
@@ -124,11 +150,6 @@ class BaseDaemon(ABC):
                 asyncio.create_task(self._config_poll_loop(), name="config_poll"),
             ])
 
-        # Setup signal handlers for graceful shutdown
-        loop = asyncio.get_running_loop()
-        for sig in (signal.SIGTERM, signal.SIGINT):
-            loop.add_signal_handler(sig, self._request_shutdown)
-
         # Wait for shutdown signal
         await self._shutdown_event.wait()
 
@@ -146,20 +167,6 @@ class BaseDaemon(ABC):
                     task=task.get_name(),
                     error=str(result),
                 )
-
-        # Release hardware before the process exits. Without this a systemd
-        # restart closes sockets implicitly (FIN), which a single-client
-        # controller may hold on to and then refuse the restarted daemon.
-        try:
-            await self._on_shutdown()
-        except Exception as e:
-            logger.error("daemon_shutdown_hook_error", gate_id=self.gate_id, error=str(e))
-
-        if self._redis:
-            await self._redis.aclose()
-            self._redis = None
-
-        logger.info("daemon_stopped", gate_id=self.gate_id)
 
     def _request_shutdown(self) -> None:
         """Signal handler — request graceful shutdown."""
@@ -179,7 +186,7 @@ class BaseDaemon(ABC):
         if self._redis is None:
             raise RuntimeError("Redis not initialized")
         delay = 1.0
-        while True:
+        while not self._shutdown_event.is_set():
             try:
                 await self._redis.ping()
                 await self._recover_state()
@@ -192,7 +199,9 @@ class BaseDaemon(ABC):
                     error=str(e),
                     next_retry_s=delay,
                 )
-                await asyncio.sleep(delay)
+                # Interruptible sleep: SIGTERM during the wait exits at once.
+                with contextlib.suppress(TimeoutError):
+                    await asyncio.wait_for(self._shutdown_event.wait(), timeout=delay)
                 delay = min(delay * 2, 30.0)
 
     async def _on_shutdown(self) -> None:  # noqa: B027 — optional override hook, not abstract
@@ -256,28 +265,32 @@ class BaseDaemon(ABC):
         """Reload immediately when the admin saves a gate."""
         if self._redis is None:
             return
-        pubsub = self._redis.pubsub()
         channel = f"parking.config.gate.{self.gate_id}"
-        try:
-            await pubsub.subscribe(channel)
-            logger.info("config_watch_started", gate_id=self.gate_id, channel=channel)
-            while self._running:
-                message = await pubsub.get_message(
-                    ignore_subscribe_messages=True, timeout=5.0
-                )
-                if message is None:
-                    continue
-                await self._reload_config("event")
-        except asyncio.CancelledError:
-            raise
-        except Exception as exc:
-            logger.warning("config_watch_error", gate_id=self.gate_id, error=str(exc))
-        finally:
+        # Retry forever: one Redis blip used to end this task for good, leaving
+        # only the 60s poll to pick up admin edits.
+        while self._running:
+            pubsub = self._redis.pubsub()
             try:
-                await pubsub.unsubscribe(channel)
-                await pubsub.aclose()
-            except Exception:
-                pass
+                await pubsub.subscribe(channel)
+                logger.info("config_watch_started", gate_id=self.gate_id, channel=channel)
+                while self._running:
+                    message = await pubsub.get_message(
+                        ignore_subscribe_messages=True, timeout=5.0
+                    )
+                    if message is None:
+                        continue
+                    await self._reload_config("event")
+            except asyncio.CancelledError:
+                raise
+            except Exception as exc:
+                logger.warning("config_watch_error", gate_id=self.gate_id, error=str(exc))
+                await asyncio.sleep(5.0)
+            finally:
+                try:
+                    await pubsub.unsubscribe(channel)
+                    await pubsub.aclose()
+                except Exception:
+                    pass
 
     async def _config_poll_loop(self) -> None:
         """Fallback: reconcile config every 60s even if the event was missed."""
@@ -392,6 +405,11 @@ class BaseDaemon(ABC):
                     gate_id=self.gate_id,
                     error=str(e),
                 )
+                if "NOGROUP" in str(e):
+                    # Stream/group deleted (FLUSHALL, Redis restart without
+                    # persistence): recreate it or the lane never gets a command.
+                    with contextlib.suppress(Exception):
+                        await self._ensure_consumer_group()
                 await asyncio.sleep(1)
 
     async def _reclaim_stale_commands(self) -> None:
@@ -622,7 +640,14 @@ class BaseDaemon(ABC):
             "updated_at": datetime.now(UTC).isoformat(),
             "state_data": json.dumps(self.state_data, default=str),
         }
-        await self._redis.hset(self._state_key, mapping=data)
+        try:
+            await self._redis.hset(self._state_key, mapping=data)
+        except Exception as e:
+            # Best-effort: the in-memory state already changed. Raising here
+            # aborted callers mid-transition (e.g. before the PROCESSING
+            # timeout was armed) and wedged the lane.
+            logger.warning("state_persist_failed", gate_id=self.gate_id, error=str(e))
+            return
         logger.debug(
             "state_persisted",
             gate_id=self.gate_id,
