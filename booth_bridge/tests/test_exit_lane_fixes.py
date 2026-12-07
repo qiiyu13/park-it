@@ -103,6 +103,45 @@ async def test_send_close_at_startup(tmp_path, fake_serial):
     assert fake_serial.writes == [CLOSE]
 
 
+def _stateful(tmp_path, delay: float = 0.05) -> go.GateOpener:
+    opener = _opener(tmp_path, delay=delay)
+    opener.state_path = tmp_path / "relay_state.json"
+    return opener
+
+
+async def test_startup_close_skipped_without_record(tmp_path, fake_serial):
+    """No record (first boot): never blind-close, a car may be under the boom."""
+    assert await _stateful(tmp_path).close_if_left_open() is False
+    assert fake_serial.writes == []
+
+
+async def test_startup_close_skipped_after_clean_cycle(tmp_path, fake_serial):
+    opener = _stateful(tmp_path)
+    await opener.open()
+    await _wait_cycle(opener)
+    assert opener.last_state() == "closed"
+    fake_serial.writes.clear()
+    assert await _stateful(tmp_path).close_if_left_open() is False  # restart
+    assert fake_serial.writes == []
+
+
+async def test_startup_close_sent_when_left_open(tmp_path, fake_serial):
+    """Crash after the open write, before the close: restart closes it."""
+    opener = _stateful(tmp_path)
+    opener._record_state("open")  # what _open_sync leaves if killed mid-cycle
+    assert await _stateful(tmp_path).close_if_left_open() is True
+    assert fake_serial.writes == [CLOSE]
+    assert opener.last_state() == "closed"
+
+
+async def test_open_records_open_before_close(tmp_path, fake_serial):
+    opener = _stateful(tmp_path, delay=0.3)
+    await opener.open()
+    assert opener.last_state() == "open"
+    await _wait_cycle(opener)
+    assert opener.last_state() == "closed"
+
+
 # --- item 11: second open during a cycle extends it (never dropped) ---
 
 async def test_second_car_extends_cycle(tmp_path, fake_serial):

@@ -241,7 +241,9 @@ async def main() -> None:
     # Last good gate row on disk (StateDirectory=parking-bridge): after a power
     # cut the booth PC usually boots before the server, and exits must still
     # open from the cached relay config.
-    gate_cache_path = Path(config.get("state_dir", "/var/lib/parking-bridge")) / "gate.json"
+    state_dir = Path(config.get("state_dir", "/var/lib/parking-bridge"))
+    gate_cache_path = state_dir / "gate.json"
+    relay_state_path = state_dir / "relay_state.json"
     gate_fetched = False
     boot_signature: tuple | None = None
     if api_client and gate_code:
@@ -257,13 +259,13 @@ async def main() -> None:
                 using_cache=gate_data is not None,
             )
         if gate_data:
-            gate_opener = GateOpener(gate_data)
+            gate_opener = GateOpener(gate_data, relay_state_path)
             boot_signature = _gate_signature(gate_data)
             logger.info("gate_opener_ready", gate=gate_code, from_cache=not gate_fetched)
             rfid_poller = _build_poller(gate_data, gate_opener)
             # A crash between open and close can leave the relay latched open.
             if gate_opener.is_present():
-                await gate_opener.send_close()
+                await gate_opener.close_if_left_open()
 
     # Durable queue for e-money results: the card is debited before the API
     # hears about it, so results must survive API outages and bridge crashes.
@@ -362,7 +364,7 @@ async def main() -> None:
             )
 
             if opener_changed:
-                new_opener = GateOpener(gate_data)
+                new_opener = GateOpener(gate_data, relay_state_path)
                 gate_opener_state["opener"] = new_opener
                 gate_opener_state["signature"] = new_sig
                 ws_server.gate_opener = new_opener
@@ -375,7 +377,7 @@ async def main() -> None:
                     cold_start=cur_sig is None,
                 )
                 if cur_sig is None and new_opener.is_present():
-                    await new_opener.send_close()  # first opener this run
+                    await new_opener.close_if_left_open()  # first opener this run
 
             # Try to bring up Omnikey poller if config now enables it and we
             # don't already have one running. Reuse the live opener (which

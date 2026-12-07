@@ -8,10 +8,13 @@ for autonomous exit flows (UHF auto-success, eMoney auto-success).
 from __future__ import annotations
 
 import asyncio
+import json
 import os
 import time
 from collections.abc import Callable
 from concurrent.futures import ThreadPoolExecutor
+from datetime import UTC, datetime
+from pathlib import Path
 from typing import Any
 
 import serial
@@ -35,8 +38,11 @@ def _executor_for(device: str) -> ThreadPoolExecutor:
 class GateOpener:
     """Holds gate relay config; opens + auto-closes the boom barrier."""
 
-    def __init__(self, gate_config: dict[str, Any]) -> None:
+    def __init__(self, gate_config: dict[str, Any], state_path: Path | None = None) -> None:
         hw = gate_config.get("hardware_config") or {}
+        # Last relay command written ("open"/"closed"), so a restart only
+        # sends close when the boom may really be latched up (not on a car).
+        self.state_path = state_path
         self.gate_id: str = gate_config.get("code", "")
         self.gate_db_id: int = gate_config.get("id", 0)
         self.device: str = gate_config.get("controller_device") or hw.get("device", "/dev/ttyUSB0")
@@ -183,8 +189,41 @@ class GateOpener:
         self._cycle, self._opened = cycle, opened
         return await asyncio.shield(opened)
 
+    def _record_state(self, state: str) -> None:
+        if self.state_path is None:
+            return
+        try:
+            tmp = self.state_path.with_suffix(".tmp")
+            tmp.write_text(json.dumps({"state": state, "at": datetime.now(UTC).isoformat()}))
+            tmp.replace(self.state_path)
+        except OSError as e:
+            logger.warning("relay_state_write_failed", path=str(self.state_path), error=str(e))
+
+    def last_state(self) -> str | None:
+        """Last recorded relay state, or None when there is no readable record."""
+        if self.state_path is None:
+            return None
+        try:
+            return json.loads(self.state_path.read_text()).get("state")
+        except (OSError, ValueError, AttributeError):
+            return None
+
+    async def close_if_left_open(self) -> bool:
+        """Startup: send close only if the last write we recorded was an open.
+
+        A crash between open and close leaves the relay latched up; but a
+        blind close on every restart would drop the boom on a car passing
+        under it. No record (first run / unreadable) -> do nothing.
+        """
+        state = self.last_state()
+        if state != "open":
+            logger.info("startup_close_skipped", gate_id=self.gate_id, last_state=state)
+            return False
+        logger.warning("relay_left_open_closing", gate_id=self.gate_id)
+        return await self.send_close()
+
     async def send_close(self) -> bool:
-        """Write the close command once (bridge startup: relay may be stuck open)."""
+        """Write the close command once."""
         if not self._close_bytes:
             return False
         loop = asyncio.get_running_loop()
@@ -194,6 +233,7 @@ class GateOpener:
         try:
             with serial.Serial(self.device, self.baudrate, timeout=1) as ser:
                 ser.write(self._close_bytes)
+            self._record_state("closed")
             logger.info("gate_close_sent", gate_id=self.gate_id, device=self.device)
             return True
         except Exception as e:
@@ -223,6 +263,7 @@ class GateOpener:
                 logger.error("gate_write_failed", gate_id=self.gate_id, error=str(e))
                 report(False)
                 return
+            self._record_state("open")
             logger.info("gate_opened", gate_id=self.gate_id, device=self.device)
             report(True)
 
@@ -243,6 +284,7 @@ class GateOpener:
                 self._closing = True
                 try:
                     ser.write(self._close_bytes)
+                    self._record_state("closed")
                     logger.info("gate_closed", gate_id=self.gate_id, after_s=self.close_delay_s)
                 except Exception as e:
                     logger.error("gate_close_write_failed_retrying", gate_id=self.gate_id, error=str(e))
