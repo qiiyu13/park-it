@@ -172,3 +172,22 @@ async def test_single_lane_requires_default_vehicle_type(db_session: AsyncSessio
         app.dependency_overrides.clear()
     assert bad.status_code == 400
     assert mixed.status_code == 200
+
+
+@pytest.mark.asyncio
+async def test_list_gates_is_active_filter(client: AsyncClient, db_session: AsyncSession):
+    from api.app.routes.gates_unified import require_auth
+
+    active, inactive = _unique_code("TA"), _unique_code("TI")
+    db_session.add_all([
+        Gate(name="A", code=active, direction="OUT", is_active=True),
+        Gate(name="I", code=inactive, direction="OUT", is_active=False),
+    ])
+    await db_session.commit()
+    app.dependency_overrides[require_auth] = lambda: {"sub": "1", "role": "admin"}
+
+    only_active = {g["code"] for g in (await client.get("/api/gates?is_active=true")).json()}
+    every = {g["code"] for g in (await client.get("/api/gates")).json()}
+
+    assert active in only_active and inactive not in only_active
+    assert {active, inactive} <= every

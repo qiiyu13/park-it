@@ -323,3 +323,96 @@ class TestResponsePoll:
         assert result["processed"] == 0
         await db_session.refresh(settlement)
         assert settlement.status == "UPLOADED"
+
+
+class TestPerReaderSftp:
+    async def _reader_tx(self, db: AsyncSession, settlement_id: int, **sftp):
+        import uuid
+
+        from api.app.models.emoney_reader import EmoneyReader
+
+        reader = EmoneyReader(
+            name="R", code=f"R{uuid.uuid4().hex[:6]}", serial_port="/dev/null", **sftp
+        )
+        db.add(reader)
+        await db.commit()
+        tx = await _tx(db, settlement_id)
+        tx.emoney_reader_id = reader.id
+        await db.commit()
+
+    async def test_upload_uses_reader_sftp(
+        self, db_session: AsyncSession, tmp_path, monkeypatch
+    ):
+        settlement = await _settlement(db_session, tmp_path)
+        await self._reader_tx(
+            db_session,
+            settlement.id,
+            sftp_host="bri.example",
+            sftp_username="bri",
+            sftp_key_path="/keys/bri",
+            sftp_remote_path="/bri/in",
+        )
+        upload = AsyncMock(return_value=True)
+        monkeypatch.setattr(up, "upload_settlement_file", upload)
+
+        await up.upload_settlement_job({}, settlement.id)
+
+        kw = upload.await_args.kwargs
+        assert (kw["host"], kw["username"], kw["key_path"], kw["remote_dir"]) == (
+            "bri.example", "bri", "/keys/bri", "/bri/in"
+        )
+        assert kw["port"] == 22 and "response_dir" not in kw
+
+    async def test_upload_falls_back_to_global(
+        self, db_session: AsyncSession, tmp_path, monkeypatch
+    ):
+        settlement = await _settlement(db_session, tmp_path)
+        await self._reader_tx(db_session, settlement.id)  # reader without sftp_host
+        upload = AsyncMock(return_value=True)
+        monkeypatch.setattr(up, "upload_settlement_file", upload)
+
+        await up.upload_settlement_job({}, settlement.id)
+
+        kw = upload.await_args.kwargs
+        assert (kw["host"], kw["remote_dir"]) == ("bank.example", "/out")
+
+    async def test_poll_fetches_from_each_target(
+        self, db_session: AsyncSession, tmp_path, monkeypatch
+    ):
+        now = datetime.now(UTC)
+        per_reader = await _settlement(
+            db_session, tmp_path, filename="r.txt", status="UPLOADED", uploaded_at=now
+        )
+        await self._reader_tx(
+            db_session, per_reader.id, sftp_host="bri.example", sftp_remote_path="/bri/in"
+        )
+        global_one = await _settlement(
+            db_session, tmp_path, filename="g.txt", status="UPLOADED", uploaded_at=now
+        )
+        fetch = AsyncMock(return_value=(None, None))
+        monkeypatch.setattr(up, "fetch_response_file", fetch)
+
+        await up.poll_settlement_responses({})
+
+        targets = {
+            c.kwargs["settlement_filename"]: (c.kwargs["host"], c.kwargs["remote_dir"])
+            for c in fetch.await_args_list
+        }
+        assert targets["r.txt"] == ("bri.example", "/bri/in")
+        assert targets["g.txt"] == ("bank.example", "/response")
+        assert global_one.id != per_reader.id
+
+    async def test_no_host_anywhere_is_skipped(
+        self, db_session: AsyncSession, tmp_path, monkeypatch
+    ):
+        monkeypatch.setattr(
+            "shared.config.get_settings", lambda: _settings(settlement_sftp_host="")
+        )
+        settlement = await _settlement(db_session, tmp_path)
+        upload = AsyncMock()
+        monkeypatch.setattr(up, "upload_settlement_file", upload)
+
+        result = await up.upload_settlement_job({}, settlement.id)
+
+        assert result == {"status": "skipped", "reason": "no_sftp_host"}
+        upload.assert_not_called()

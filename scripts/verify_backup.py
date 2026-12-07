@@ -1,18 +1,18 @@
 #!/usr/bin/env python3
 """Backup verification script for E-Parking v2.
 
-Verifies that database backups exist, are recent, and are restorable.
+Verifies that database backups (pg_dump custom format, see
+scripts/backup_database.sh) exist, are recent, and are restorable.
 
 Usage:
-    python scripts/verify_backup.py /backup/parking_20260426_000000.sql.gz
-    python scripts/verify_backup.py --latest /backup/
+    python scripts/verify_backup.py /var/backups/parking/parking_20260426_000000.dump
+    python scripts/verify_backup.py --latest /var/backups/parking/
 """
 
 from __future__ import annotations
 
 import argparse
-import gzip
-import os
+import subprocess
 import sys
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
@@ -20,6 +20,8 @@ from pathlib import Path
 from shared.logging import configure_logging, get_logger
 
 logger = get_logger("backup_verify")
+
+DEFAULT_BACKUP_DIR = "/var/backups/parking"  # backup_database.sh default
 
 
 def find_latest_backup(backup_dir: str) -> Path | None:
@@ -29,7 +31,7 @@ def find_latest_backup(backup_dir: str) -> Path | None:
         return None
 
     backups = sorted(
-        path.glob("parking_*.sql.gz"),
+        path.glob("parking_*.dump"),
         key=lambda p: p.stat().st_mtime,
         reverse=True,
     )
@@ -56,34 +58,22 @@ def check_backup_age(backup_path: Path, max_age_hours: int = 25) -> tuple[bool, 
 
 
 def check_backup_integrity(backup_path: Path) -> tuple[bool, str]:
-    """Check if gzip file is not corrupted."""
+    """Read the dump's table of contents with pg_restore --list."""
     try:
-        with gzip.open(backup_path, "rb") as f:
-            # Read first and last chunks to verify integrity
-            first = f.read(1024)
-            if not first:
-                return False, "Cannot read from gzip file"
-            # Try to seek near end
-            f.seek(-1024, 2)
-            last = f.read(1024)
-            if not last:
-                return False, "Cannot read end of gzip file"
-        return True, "Gzip integrity verified"
+        proc = subprocess.run(
+            ["pg_restore", "--list", str(backup_path)],
+            capture_output=True,
+            text=True,
+            timeout=300,
+        )
     except Exception as e:
-        return False, f"Gzip integrity check failed: {e}"
-
-
-def check_backup_contents(backup_path: Path) -> tuple[bool, str]:
-    """Check if backup contains expected PostgreSQL content."""
-    try:
-        with gzip.open(backup_path, "rt", encoding="utf-8", errors="replace") as f:
-            first_lines = [f.readline() for _ in range(20)]
-            content = "".join(first_lines)
-            if "PostgreSQL" in content or "CREATE TABLE" in content or "COPY" in content:
-                return True, "Contains PostgreSQL dump content"
-            return False, "Does not appear to be a PostgreSQL dump"
-    except Exception as e:
-        return False, f"Content check failed: {e}"
+        return False, f"pg_restore --list failed: {e}"
+    if proc.returncode != 0:
+        return False, f"pg_restore --list failed: {proc.stderr.strip()[:200]}"
+    tables = sum(1 for line in proc.stdout.splitlines() if " TABLE DATA " in line)
+    if tables == 0:
+        return False, "Dump contains no table data"
+    return True, f"pg_restore --list OK ({tables} tables)"
 
 
 def verify_backup(backup_path: Path, max_age_hours: int = 25) -> dict:
@@ -98,7 +88,6 @@ def verify_backup(backup_path: Path, max_age_hours: int = 25) -> dict:
         ("exists", check_backup_exists),
         ("age", check_backup_age),
         ("integrity", check_backup_integrity),
-        ("contents", check_backup_contents),
     ]
 
     all_passed = True
@@ -113,35 +102,11 @@ def verify_backup(backup_path: Path, max_age_hours: int = 25) -> dict:
         results["checks"][name] = {"passed": passed, "message": message}
         if not passed:
             all_passed = False
+            if name == "exists":
+                break
 
     results["overall"] = "PASS" if all_passed else "FAIL"
     return results
-
-
-def dry_run_restore(backup_path: Path, db_url: str | None = None) -> tuple[bool, str]:
-    """Perform a dry-run restore to verify backup is restorable.
-
-    Uses pg_restore --list or psql --dry-run equivalent.
-    """
-    try:
-        # Decompress to temp and run a syntax check
-        import tempfile
-        with tempfile.NamedTemporaryFile(suffix=".sql", delete=False) as tmp:
-            tmp_path = tmp.name
-
-        with gzip.open(backup_path, "rb") as src, open(tmp_path, "wb") as dst:
-            dst.write(src.read(1024 * 1024))  # First 1MB for syntax check
-
-        # Check for basic SQL syntax
-        with open(tmp_path) as f:
-            content = f.read(1024 * 1024)
-            if ";" in content and ("CREATE" in content or "INSERT" in content or "COPY" in content):
-                os.unlink(tmp_path)
-                return True, "Restore dry-run passed (first 1MB validated)"
-            os.unlink(tmp_path)
-            return False, "No valid SQL statements found in first 1MB"
-    except Exception as e:
-        return False, f"Dry-run failed: {e}"
 
 
 def main():
@@ -149,7 +114,6 @@ def main():
     parser.add_argument("backup_path", nargs="?", help="Path to backup file")
     parser.add_argument("--latest", metavar="DIR", help="Find latest backup in directory")
     parser.add_argument("--max-age", type=int, default=25, help="Maximum backup age in hours")
-    parser.add_argument("--dry-run", action="store_true", help="Perform restore dry-run")
     parser.add_argument("--json", action="store_true", help="Output JSON")
     args = parser.parse_args()
 
@@ -164,21 +128,13 @@ def main():
     elif args.backup_path:
         backup_path = Path(args.backup_path)
     else:
-        # Default: look in /backup/
-        backup_path = find_latest_backup("/backup/")
+        backup_path = find_latest_backup(DEFAULT_BACKUP_DIR)
         if not backup_path:
-            print("ERROR: No backup path specified and no backup found in /backup/", file=sys.stderr)
+            print(f"ERROR: No backup found in {DEFAULT_BACKUP_DIR}", file=sys.stderr)
             sys.exit(1)
 
     # Run verification
     results = verify_backup(backup_path, args.max_age)
-
-    # Dry run
-    if args.dry_run:
-        passed, message = dry_run_restore(backup_path)
-        results["checks"]["dry_run"] = {"passed": passed, "message": message}
-        if not passed:
-            results["overall"] = "FAIL"
 
     # Output
     if args.json:

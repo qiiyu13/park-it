@@ -350,7 +350,7 @@ async function saveGateLaneConfig() {
 async function loadGates() {
   loadingGates.value = true
   try {
-    gateOutList.value = await fetchApi('/api/gates?direction=OUT')
+    gateOutList.value = await fetchApi('/api/gates?direction=OUT&is_active=true')
   } catch (e) {
     console.error(e)
   } finally {

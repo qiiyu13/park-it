@@ -116,13 +116,16 @@ async def _gate_response(gate: Gate, db: AsyncSession) -> GateResponse:
 @router.get("", response_model=list[GateResponse])
 async def list_gates(
     direction: str | None = None,
+    is_active: bool | None = None,
     db: AsyncSession = Depends(get_db, scope="function"),
     current_user: dict = Depends(require_auth),
 ) -> list[GateResponse]:
-    """List all gates, optionally filtered by direction."""
+    """List all gates, optionally filtered by direction and active flag."""
     query = select(Gate)
     if direction:
         query = query.where(Gate.direction == direction.upper())
+    if is_active is not None:
+        query = query.where(Gate.is_active == is_active)
     # Stable card order in the UI: IN lanes first, then OUT, each by code
     # (GIN-01, GIN-02, GIN-03, GOUT-01, GOUT-02). Without ORDER BY Postgres is
     # free to return rows in any order, which made the cards swap places.
