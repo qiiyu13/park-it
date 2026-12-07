@@ -54,52 +54,56 @@ async def get_summary_report(
     """Get parking summary report for date range (both dates inclusive)."""
     start, end = _local_bounds(date_from, date_to)
 
-    # Single query with conditional aggregation
-    stmt = select(
-        func.count(ParkingTransaction.id).label("total"),
-        func.sum(ParkingTransaction.fee).label("total_revenue"),
-        func.sum(case(
-            (ParkingTransaction.payment_method == "CASH", ParkingTransaction.fee),
-            else_=0,
-        )).label("cash_revenue"),
-        func.sum(case(
-            (ParkingTransaction.payment_method == "EMONEY", ParkingTransaction.fee),
-            else_=0,
-        )).label("emoney_revenue"),
-        func.sum(case(
-            (ParkingTransaction.payment_method == "RFID_MEMBER", ParkingTransaction.fee),
-            else_=0,
-        )).label("rfid_revenue"),
-        func.sum(case(
-            (ParkingTransaction.status == "ACTIVE", 1),
-            else_=0,
-        )).label("active_count"),
-        func.sum(case(
-            (ParkingTransaction.status == "COMPLETED", 1),
-            else_=0,
-        )).label("completed_count"),
-    ).where(
-        ParkingTransaction.entry_time >= start,
-        ParkingTransaction.entry_time < end,
-    )
+    # Revenue belongs to the day it was paid (exit), like the shift/daily
+    # reports; vehicle counts belong to the day they entered.
+    def _method_sum(method: str):
+        return func.coalesce(
+            func.sum(case((ParkingTransaction.payment_method == method, ParkingTransaction.fee), else_=0)),
+            0,
+        )
 
-    result = await db.execute(stmt)
-    row = result.one()
+    paid = (
+        await db.execute(
+            select(
+                func.count(ParkingTransaction.id).label("completed"),
+                func.coalesce(func.sum(ParkingTransaction.fee), 0).label("revenue"),
+                _method_sum("CASH").label("cash"),
+                _method_sum("EMONEY").label("emoney"),
+                _method_sum("RFID_MEMBER").label("rfid"),
+            ).where(
+                ParkingTransaction.status == "COMPLETED",
+                ParkingTransaction.exit_time >= start,
+                ParkingTransaction.exit_time < end,
+            )
+        )
+    ).one()
+    entered = (
+        await db.execute(
+            select(
+                func.count(ParkingTransaction.id).label("total"),
+                func.count(ParkingTransaction.id)
+                .filter(ParkingTransaction.status == "ACTIVE")
+                .label("active"),
+            ).where(
+                ParkingTransaction.entry_time >= start,
+                ParkingTransaction.entry_time < end,
+            )
+        )
+    ).one()
 
-    total_transactions = row.total or 0
-    total_revenue = row.total_revenue or 0
-    avg_fee = total_revenue / total_transactions if total_transactions > 0 else 0
+    total_revenue = int(paid.revenue)
+    avg_fee = total_revenue / paid.completed if paid.completed else 0
 
     return SummaryReport(
-        total_transactions=total_transactions,
+        total_transactions=entered.total,
         total_revenue=total_revenue,
-        cash_revenue=row.cash_revenue or 0,
-        emoney_revenue=row.emoney_revenue or 0,
-        rfid_revenue=row.rfid_revenue or 0,
-        total_vehicles=total_transactions,
+        cash_revenue=int(paid.cash),
+        emoney_revenue=int(paid.emoney),
+        rfid_revenue=int(paid.rfid),
+        total_vehicles=entered.total,
         average_fee=round(avg_fee, 2),
-        active_transactions=row.active_count or 0,
-        completed_transactions=row.completed_count or 0,
+        active_transactions=entered.active,
+        completed_transactions=paid.completed,
     )
 
 

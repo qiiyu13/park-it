@@ -53,6 +53,7 @@ async def seeded_transactions(db_session: AsyncSession, sample_vehicle_type: Veh
             plate_number="B1111AA",
             vehicle_type_id=sample_vehicle_type.id,
             entry_time=datetime(2026, 4, 25, 10, 0, 0, tzinfo=UTC),
+            exit_time=datetime(2026, 4, 25, 10, 30, 0, tzinfo=UTC),
             payment_method="CASH",
             fee=5000,
             paid_amount=5000,
@@ -63,6 +64,7 @@ async def seeded_transactions(db_session: AsyncSession, sample_vehicle_type: Veh
             plate_number="B2222BB",
             vehicle_type_id=sample_vehicle_type.id,
             entry_time=datetime(2026, 4, 25, 11, 0, 0, tzinfo=UTC),
+            exit_time=datetime(2026, 4, 25, 11, 30, 0, tzinfo=UTC),
             payment_method="CASH",
             fee=3000,
             paid_amount=3000,
@@ -73,6 +75,7 @@ async def seeded_transactions(db_session: AsyncSession, sample_vehicle_type: Veh
             plate_number="B3333CC",
             vehicle_type_id=sample_vehicle_type.id,
             entry_time=datetime(2026, 4, 25, 12, 0, 0, tzinfo=UTC),
+            exit_time=datetime(2026, 4, 25, 12, 30, 0, tzinfo=UTC),
             payment_method="EMONEY",
             fee=5000,
             paid_amount=5000,
@@ -83,6 +86,7 @@ async def seeded_transactions(db_session: AsyncSession, sample_vehicle_type: Veh
             plate_number="B4444DD",
             vehicle_type_id=sample_vehicle_type.id,
             entry_time=datetime(2026, 4, 25, 13, 0, 0, tzinfo=UTC),
+            exit_time=datetime(2026, 4, 25, 13, 30, 0, tzinfo=UTC),
             payment_method="RFID_MEMBER",
             fee=0,
             paid_amount=0,
@@ -94,6 +98,27 @@ async def seeded_transactions(db_session: AsyncSession, sample_vehicle_type: Veh
             vehicle_type_id=sample_vehicle_type.id,
             entry_time=datetime(2026, 4, 25, 14, 0, 0, tzinfo=UTC),
             status="ACTIVE",
+        ),
+        # Voided orphan ticket: counts as an entry, never as revenue.
+        ParkingTransaction(
+            barcode="VOID01",
+            vehicle_type_id=sample_vehicle_type.id,
+            entry_time=datetime(2026, 4, 25, 15, 0, 0, tzinfo=UTC),
+            exit_time=datetime(2026, 4, 26, 1, 0, 0, tzinfo=UTC),
+            fee=0,
+            status="VOID",
+        ),
+        # Entered the day before the range (local time), paid inside it:
+        # revenue goes to the payment day.
+        ParkingTransaction(
+            barcode="LATE01",
+            vehicle_type_id=sample_vehicle_type.id,
+            entry_time=datetime(2026, 3, 31, 10, 0, 0, tzinfo=UTC),
+            exit_time=datetime(2026, 4, 1, 1, 0, 0, tzinfo=UTC),
+            payment_method="CASH",
+            fee=2000,
+            paid_amount=2000,
+            status="COMPLETED",
         ),
     ]
     for tx in txs:
@@ -145,14 +170,16 @@ class TestSummaryReport:
         response = await client.get("/api/reports/summary?date_from=2026-04-01&date_to=2026-05-01")
         assert response.status_code == 200
         data = response.json()
-        assert data["total_transactions"] == 5
-        assert data["total_revenue"] == 13000
-        assert data["cash_revenue"] == 8000
+        # Entries by entry day (5 + VOID01; LATE01 entered before the range),
+        # revenue by payment (exit) day, COMPLETED only.
+        assert data["total_transactions"] == 6
+        assert data["total_revenue"] == 15000
+        assert data["cash_revenue"] == 10000
         assert data["emoney_revenue"] == 5000
         assert data["rfid_revenue"] == 0
         assert data["active_transactions"] == 1
-        assert data["completed_transactions"] == 4
-        assert data["average_fee"] == 2600.0
+        assert data["completed_transactions"] == 5
+        assert data["average_fee"] == 3000.0
 
     async def test_summary_report_no_data(self, client: AsyncClient):
         response = await client.get("/api/reports/summary?date_from=2025-01-01&date_to=2025-02-01")
