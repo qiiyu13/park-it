@@ -11,6 +11,7 @@ from __future__ import annotations
 
 import asyncio
 import contextlib
+import re
 import time
 from datetime import UTC, datetime
 from typing import Any
@@ -525,7 +526,9 @@ class GateInDaemon(BaseDaemon):
 
         else:
             parsed = parse_stat(msg)
-            if self._seed_in1_from_stat and "STAT" in parsed["raw"]:
+            # ponytail: only the full 8-bit STAT form is unambiguous; the short
+            # legacy form (STAT1 / STAT10) maps bits differently per firmware.
+            if self._seed_in1_from_stat and re.search(r"STAT[01]{8}", parsed["raw"]):
                 # First STAT reply after a (re)connect: a car already on IN1
                 # sent its IN1ON while we were not listening.
                 self._seed_in1_from_stat = False

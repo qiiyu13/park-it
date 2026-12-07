@@ -47,7 +47,10 @@
         class="pointer-events-auto flex w-full max-w-xl items-center justify-between gap-3 rounded-md bg-destructive px-3 py-1.5 text-white shadow-lg"
       >
         <span class="truncate text-base font-bold tracking-tight">
-          {{ call.gate_name || call.gate_code }} MEMBUTUHKAN BANTUAN
+          <template v-if="!call.alert_type || call.alert_type === 'HELP_REQUEST'">
+            {{ call.gate_name || call.gate_code }} MEMBUTUHKAN BANTUAN
+          </template>
+          <template v-else>{{ call.gate_name || call.gate_code }}: {{ call.message || 'gangguan' }}</template>
         </span>
         <Button size="sm" variant="outline" class="shrink-0 bg-surface text-foreground" @click="resolveHelpCall(call)">
           Ditangani

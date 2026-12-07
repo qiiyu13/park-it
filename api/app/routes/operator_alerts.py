@@ -21,6 +21,9 @@ logger = get_logger("operator_alert_routes")
 router = APIRouter(prefix="/operator-alerts", tags=["Operator Alerts"])
 
 HELP_REQUEST = "HELP_REQUEST"
+# Lane faults raised by the event consumer; shown in the same POS banner so a
+# printer or barrier failure is never silent.
+POS_ALERT_TYPES = (HELP_REQUEST, "PRINT_FAILED", "HARDWARE_FAILURE", "TIMEOUT")
 
 
 @router.get("/help")
@@ -28,11 +31,14 @@ async def list_open_help_calls(
     db: AsyncSession = Depends(get_db),
     current_user: dict = Depends(require_auth),
 ) -> list[dict]:
-    """Unhandled help-button calls, oldest first."""
+    """Unhandled help calls and lane faults, oldest first."""
     rows = await db.execute(
         select(OperatorAlert, Gate)
         .outerjoin(Gate, Gate.id == OperatorAlert.gate_id)
-        .where(OperatorAlert.alert_type == HELP_REQUEST, OperatorAlert.is_resolved == False)  # noqa: E712
+        .where(
+            OperatorAlert.alert_type.in_(POS_ALERT_TYPES),
+            OperatorAlert.is_resolved == False,  # noqa: E712
+        )
         .order_by(OperatorAlert.created_at)
     )
     return [
@@ -40,6 +46,8 @@ async def list_open_help_calls(
             "id": alert.id,
             "gate_code": gate.code if gate else None,
             "gate_name": gate.name if gate else None,
+            "alert_type": alert.alert_type,
+            "message": alert.message,
             "created_at": alert.created_at,
         }
         for alert, gate in rows.all()
@@ -54,7 +62,7 @@ async def resolve_help_call(
 ) -> dict:
     """Mark a help call handled; it disappears from every POS on the next poll."""
     alert = await db.get(OperatorAlert, alert_id)
-    if alert is None or alert.alert_type != HELP_REQUEST:
+    if alert is None or alert.alert_type not in POS_ALERT_TYPES:
         raise HTTPException(status_code=404, detail="Alert not found")
     if not alert.is_resolved:
         alert.is_resolved = True
