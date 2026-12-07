@@ -385,3 +385,56 @@ async def test_unacked_command_redelivered(reset_redis_singleton, cleaned_redis,
             )
 
     await daemon.stop()
+
+
+@pytest.mark.asyncio
+async def test_ticket_press_logged_while_consumer_down_is_handled_once(
+    reset_redis_singleton, real_redis, monkeypatch
+):
+    """parking-events restart: the press waits in the event-log stream."""
+    import contextlib
+    import uuid
+    from unittest.mock import AsyncMock
+
+    import api.app.services.event_consumer as ec
+    from shared.events import BaseEvent
+
+    gate = f"T-{uuid.uuid4().hex[:8]}"
+    key = f"parking.eventlog.{gate}"
+    monkeypatch.setattr(ec, "EVENTLOG_PATTERN", key)  # shared Redis: only ours
+
+    async def run_consumer(until_handled: bool) -> AsyncMock:
+        consumer = ec.EventConsumer()
+        handler = AsyncMock()
+        consumer._handle_ticket_button_pressed = handler
+        consumer._running = True
+        task = asyncio.create_task(consumer._consume_eventlog())
+        for _ in range(30):
+            await asyncio.sleep(0.1)
+            if until_handled and handler.await_count:
+                break
+        consumer._running = False
+        task.cancel()
+        with contextlib.suppress(asyncio.CancelledError):
+            await task
+        return handler
+
+    press_id = ""
+    try:
+        heartbeat = HeartbeatEvent(event_type="heartbeat", gate_id=gate, controller_ok=True)
+        await real_redis.xadd(key, {"event": heartbeat.model_dump_json()})
+        press = BaseEvent(event_type="ticket_button_pressed", gate_id=gate)
+        press_id = await real_redis.xadd(key, {"event": press.model_dump_json()})
+
+        handler = await run_consumer(until_handled=True)
+        handler.assert_awaited_once()
+        payload = handler.await_args.args[0]
+        assert payload["gate_id"] == gate
+        assert payload["_event_id"] == press_id
+
+        handler = await run_consumer(until_handled=False)  # restart: no replay
+        handler.assert_not_awaited()
+        pending = await real_redis.xpending(key, ec.EVENTLOG_GROUP)
+        assert pending["pending"] == 0
+    finally:
+        await real_redis.delete(key, f"evt:ticket:{key}:{press_id}")

@@ -67,6 +67,8 @@ class EventConsumer:
         # "Event consumer alive" check catches a silently dead loop, not
         # just a live process.
         self._last_sub_ok: float = 0.0
+        # Same for the event-log stream loop: it alone handles cash presses.
+        self._last_stream_ok: float = 0.0
 
     async def start(self) -> None:
         """Start the Redis pub/sub listener."""
@@ -100,7 +102,8 @@ class EventConsumer:
 
         while self._running:
             try:
-                if self._last_sub_ok and (_time.monotonic() - self._last_sub_ok) < 120:
+                now = _time.monotonic()
+                if now - self._last_sub_ok < 120 and now - self._last_stream_ok < 120:
                     # ponytail: wait_for — a half-open pooled connection made
                     # set() hang forever, silently freezing the beat.
                     await asyncio.wait_for(
@@ -199,11 +202,13 @@ class EventConsumer:
                         streams[key] = "0"  # own PEL first, then new entries
                     last_scan = time.monotonic()
                 if not streams:
+                    self._last_stream_ok = time.monotonic()
                     await asyncio.sleep(5)
                     continue
                 resp = await r.xreadgroup(
                     EVENTLOG_GROUP, EVENTLOG_CONSUMER, streams, count=100, block=5000
                 )
+                self._last_stream_ok = time.monotonic()
                 delay = 1.0
                 seen = dict(resp or [])
                 for stream, cursor in list(streams.items()):
@@ -221,12 +226,16 @@ class EventConsumer:
                 if "NOGROUP" in str(e):
                     streams = {}  # stream/group deleted: rescan recreates it
                     last_scan = 0.0
+                # Entries of a half-handled batch sit un-ACKed in our PEL and
+                # ">" never returns them: re-walk it (dedupe + age gate).
+                streams = dict.fromkeys(streams, "0")
                 logger.error("eventlog_consume_error", error=str(e), next_retry_s=delay)
                 await asyncio.sleep(delay)
                 delay = min(delay * 2, 30.0)
 
     async def _handle_eventlog_entry(self, stream: str, msg_id: str, fields: dict) -> None:
         r = redis_client.client
+        fields = fields or {}  # PEL entry already trimmed by MAXLEN
         try:
             payload = json.loads(fields.get("event", ""))
         except (TypeError, json.JSONDecodeError):
