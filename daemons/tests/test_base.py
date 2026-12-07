@@ -386,3 +386,27 @@ class TestSelfHealing:
         monkeypatch.setattr(base.asyncio, "sleep", AsyncMock())
         await test_daemon._config_event_loop()
         assert len(subscribes) == 2
+
+
+@pytest.mark.asyncio
+async def test_ticket_press_id_in_stream_and_pubsub_even_if_xadd_raises(
+    test_daemon: TestableDaemon,
+) -> None:
+    """XADD that writes then raises: both copies still carry the same press id."""
+    from shared.events import BaseEvent
+
+    await test_daemon.run()
+    written: list[dict[str, str]] = []
+
+    async def xadd_wrote_then_timed_out(stream: str, fields: dict[str, str], **kw: Any) -> str:
+        written.append(fields)
+        raise TimeoutError("xadd timeout")
+
+    test_daemon._fake_redis.xadd = xadd_wrote_then_timed_out
+    await test_daemon.publish_event(
+        BaseEvent(event_type="ticket_button_pressed", gate_id="gate-in-1")
+    )
+    pub = json.loads(test_daemon._fake_redis.pubsub["parking.events.gate-in-1"][0])
+    logged = json.loads(written[0]["event"])
+    assert pub["_press_id"] and pub["_press_id"] == logged["_press_id"]
+    assert "_event_id" not in pub

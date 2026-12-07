@@ -129,3 +129,39 @@ async def test_pubsub_ticket_left_to_stream_when_logged():
     consumer._handle_ticket_button_pressed.assert_awaited_once()
 
 
+@pytest.mark.asyncio
+async def test_press_id_dedupes_pubsub_and_stream_paths():
+    """XADD wrote but raised: Pub/Sub copy (no _event_id) and stream entry
+    share _press_id, so only the first path creates a transaction."""
+    import json
+
+    fake = _StreamRedis()
+    with patch("api.app.services.event_consumer.redis_client", MagicMock(client=fake)):
+        consumer = EventConsumer()
+        consumer._handle_ticket_button_pressed = AsyncMock()
+        entry = _ticket_entry()
+        payload = json.loads(entry["event"])
+        payload["_press_id"] = "abc"
+        entry["event"] = json.dumps(payload)
+        await consumer._handle_message("parking.events.GIN01", json.dumps(payload))
+        await consumer._handle_eventlog_entry("parking.eventlog.GIN01", "5-0", entry)
+
+    consumer._handle_ticket_button_pressed.assert_awaited_once()
+    assert fake.acked == ["5-0"]
+
+
+@pytest.mark.asyncio
+async def test_pubsub_press_from_unknown_gate_triggers_rescan():
+    import json
+
+    consumer = EventConsumer()
+    consumer._handle_ticket_button_pressed = AsyncMock()
+    consumer._streams["parking.eventlog.GIN01"] = ">"
+    msg = {"event_type": "ticket_button_pressed", "gate_id": "GIN01", "_event_id": "1-0"}
+    await consumer._handle_message("parking.events.GIN01", json.dumps(msg))
+    assert consumer._rescan is False
+    msg["gate_id"] = "GIN02"
+    await consumer._handle_message("parking.events.GIN02", json.dumps(msg))
+    assert consumer._rescan is True
+
+

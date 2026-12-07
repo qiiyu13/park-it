@@ -69,6 +69,10 @@ class EventConsumer:
         self._last_sub_ok: float = 0.0
         # Same for the event-log stream loop: it alone handles cash presses.
         self._last_stream_ok: float = 0.0
+        # Event-log streams with a group; _rescan asks the stream loop to
+        # SCAN now (a new gate's first press must not wait up to 30s).
+        self._streams: dict[str, str] = {}
+        self._rescan = False
 
     async def start(self) -> None:
         """Start the Redis pub/sub listener."""
@@ -183,14 +187,15 @@ class EventConsumer:
         presses are dropped by age, and it closes the gap between a new
         gate's first event and its group being created.
         """
-        streams: dict[str, str] = {}
+        streams = self._streams
         last_scan = 0.0
         delay = 1.0
         while self._running:
             try:
                 await redis_client.connect()
                 r = redis_client.client
-                if time.monotonic() - last_scan > 30.0:
+                if self._rescan or time.monotonic() - last_scan > 30.0:
+                    self._rescan = False
                     async for key in r.scan_iter(match=EVENTLOG_PATTERN, count=100):
                         if key in streams:
                             continue
@@ -224,11 +229,12 @@ class EventConsumer:
                 if not self._running:
                     break
                 if "NOGROUP" in str(e):
-                    streams = {}  # stream/group deleted: rescan recreates it
+                    streams.clear()  # stream/group deleted: rescan recreates it
                     last_scan = 0.0
                 # Entries of a half-handled batch sit un-ACKed in our PEL and
                 # ">" never returns them: re-walk it (dedupe + age gate).
-                streams = dict.fromkeys(streams, "0")
+                for key in streams:
+                    streams[key] = "0"
                 logger.error("eventlog_consume_error", error=str(e), next_retry_s=delay)
                 await asyncio.sleep(delay)
                 delay = min(delay * 2, 30.0)
@@ -242,8 +248,14 @@ class EventConsumer:
             payload = None
         if isinstance(payload, dict) and payload.get("event_type") == "ticket_button_pressed":
             payload["_event_id"] = msg_id
-            # Dedupe across PEL redelivery: at most one transaction per press.
-            if await r.set(f"evt:ticket:{stream}:{msg_id}", "1", nx=True, ex=3600):
+            # Dedupe across PEL redelivery and the Pub/Sub copy: at most one
+            # transaction per press. Old daemons send no _press_id.
+            key = (
+                f"evt:press:{payload['_press_id']}"
+                if payload.get("_press_id")
+                else f"evt:ticket:{stream}:{msg_id}"
+            )
+            if await r.set(key, "1", nx=True, ex=3600):
                 await self._handle_ticket_button_pressed(payload)
             else:
                 logger.info("ticket_event_duplicate_skipped", stream=stream, msg_id=msg_id)
@@ -263,10 +275,21 @@ class EventConsumer:
             return
 
         if event_type == "ticket_button_pressed":
-            # _event_id = the daemon's XADD to the event-log stream succeeded,
-            # so _consume_eventlog owns this press. Without it (XADD failed)
-            # Pub/Sub is the only copy.
-            if "_event_id" not in payload:
+            stream = f"parking.eventlog.{payload.get('gate_id', '')}"
+            if stream not in self._streams:
+                self._rescan = True  # new gate: group its stream now, not in 30s
+            press_id = payload.get("_press_id")
+            if press_id:
+                # Same id is in the stream entry: whichever path claims it
+                # first creates the transaction. Covers an XADD that wrote the
+                # entry but raised (Pub/Sub copy then lacks _event_id).
+                if await redis_client.client.set(
+                    f"evt:press:{press_id}", "1", nx=True, ex=3600
+                ):
+                    await self._handle_ticket_button_pressed(payload)
+            elif "_event_id" not in payload:
+                # Old daemon: _event_id = XADD succeeded, so _consume_eventlog
+                # owns the press; without it Pub/Sub is the only copy.
                 await self._handle_ticket_button_pressed(payload)
         elif event_type == "rfid_card_read":
             await self._handle_rfid_card_read(payload)

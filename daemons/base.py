@@ -536,6 +536,13 @@ class BaseDaemon(ABC):
         if self._redis is None:
             raise RuntimeError("Redis not connected")
         base_payload = event.model_dump_json()
+        if event.event_type == "ticket_button_pressed":
+            # Same id in the stream entry and the Pub/Sub copy: the consumer
+            # dedupes on it, so an XADD that wrote but raised (timeout) can't
+            # make both paths create a transaction.
+            obj = json.loads(base_payload)
+            obj["_press_id"] = uuid.uuid4().hex
+            base_payload = json.dumps(obj)
 
         # Best-effort Stream tee. Pub/Sub remains the primary delivery path;
         # if XADD fails we still want fanout to succeed. When XADD succeeds
