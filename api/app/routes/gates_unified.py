@@ -211,6 +211,11 @@ async def update_gate_lane_config(
     if gate is None:
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Gate not found")
 
+    if data.lane_type != "MIXED" and not data.default_vehicle_type_id:
+        raise HTTPException(
+            status_code=status.HTTP_400_BAD_REQUEST,
+            detail="Lane satu jenis harus punya jenis kendaraan default",
+        )
     hw = dict(gate.hardware_config)
     hw["lane_type"] = data.lane_type
     hw["default_vehicle_type_id"] = data.default_vehicle_type_id

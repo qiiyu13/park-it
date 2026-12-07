@@ -144,3 +144,31 @@ class TestGateControl:
             json={"reason": "operator"},
         )
         assert resp.status_code == 404
+
+
+async def test_single_lane_requires_default_vehicle_type(db_session: AsyncSession):
+    """A single-type lane with no type can't price a ticket: refuse to save it."""
+    from api.app.middleware.auth import require_admin
+
+    def override_get_db():
+        yield db_session
+
+    app.dependency_overrides[get_db] = override_get_db
+    app.dependency_overrides[require_admin] = lambda: {"sub": "1", "role": "admin"}
+    gate = Gate(name="Keluar", code=_unique_code("GO"), direction="OUT", is_active=True)
+    db_session.add(gate)
+    await db_session.commit()
+    try:
+        async with AsyncClient(transport=ASGITransport(app=app), base_url="http://test") as ac:
+            bad = await ac.patch(
+                f"/api/gates/{gate.id}/lane-config",
+                json={"lane_type": "SINGLE", "default_vehicle_type_id": None},
+            )
+            mixed = await ac.patch(
+                f"/api/gates/{gate.id}/lane-config",
+                json={"lane_type": "MIXED", "default_vehicle_type_id": None},
+            )
+    finally:
+        app.dependency_overrides.clear()
+    assert bad.status_code == 400
+    assert mixed.status_code == 200

@@ -543,6 +543,9 @@ const activeVehicleTypeId = ref(null)
 const isMixedLane = computed(() => {
   const hw = selectedGate.value?.hardware_config
   if (!hw || !hw.lane_type) return true
+  // A single-type lane with no type set can't price a ticket: let the
+  // operator pick instead of dead-ending on "Pilih jenis kendaraan".
+  if (!hw.default_vehicle_type_id) return true
   return hw.lane_type === 'MIXED'
 })
 

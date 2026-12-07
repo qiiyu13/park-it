@@ -103,15 +103,28 @@ async def test_send_close_at_startup(tmp_path, fake_serial):
     assert fake_serial.writes == [CLOSE]
 
 
-# --- item 11: second open during a cycle reuses it ---
+# --- item 11: second open during a cycle extends it (never dropped) ---
 
-async def test_double_open_runs_one_cycle(tmp_path, fake_serial):
-    opener = _opener(tmp_path, delay=0.2)
-    first = await opener.open()
-    second = await opener.open()  # still inside the close delay
-    assert first is second is True
+async def test_second_car_extends_cycle(tmp_path, fake_serial):
+    """Next car paid while the boom is up: re-open and push the close back."""
+    opener = _opener(tmp_path, delay=0.3)
+    loop = asyncio.get_running_loop()
+    t0 = loop.time()
+    assert await opener.open() is True
+    await asyncio.sleep(0.2)
+    assert await opener.open() is True  # inside the first car's close delay
     await _wait_cycle(opener)
-    assert fake_serial.writes == [OPEN, CLOSE]
+    assert fake_serial.writes == [OPEN, OPEN, CLOSE]
+    assert loop.time() - t0 >= 0.45  # close waited a full delay after car 2
+
+
+async def test_open_after_cycle_runs_new_cycle(tmp_path, fake_serial):
+    opener = _opener(tmp_path, delay=0.05)
+    assert await opener.open() is True
+    await _wait_cycle(opener)
+    assert await opener.open() is True
+    await _wait_cycle(opener)
+    assert fake_serial.writes == [OPEN, CLOSE, OPEN, CLOSE]
 
 
 # --- item 12: presence check never opens the tty ---

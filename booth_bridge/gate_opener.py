@@ -48,6 +48,10 @@ class GateOpener:
         # written" result; a second open() during the cycle reuses it.
         self._cycle: asyncio.Future | None = None
         self._opened: asyncio.Future | None = None
+        # Cycle state shared with the executor thread (GIL-atomic attribute writes).
+        self._close_at = 0.0
+        self._reopen = False
+        self._closing = False
 
         # Resolve commands at construction time so the tech sees in logs
         # exactly how each gate's open/close string was interpreted. A typo
@@ -158,8 +162,15 @@ class GateOpener:
         cycle's result instead of queueing a second open/close.
         """
         if self._cycle is not None and not self._cycle.done() and self._opened is not None:
-            logger.info("gate_open_already_in_progress", gate_id=self.gate_id)
-            return await asyncio.shield(self._opened)
+            if not self._closing:
+                # Next car while the boom is still up: push the close back and
+                # re-send open (the cycle thread writes it), never drop it.
+                self._close_at = time.monotonic() + self.close_delay_s
+                self._reopen = True
+                logger.info("gate_open_extended", gate_id=self.gate_id)
+                return await asyncio.shield(self._opened)
+            # Close already being written: let it finish, then run a new cycle.
+            await asyncio.shield(self._cycle)
         loop = asyncio.get_running_loop()
         opened: asyncio.Future = loop.create_future()
 
@@ -202,6 +213,9 @@ class GateOpener:
             return
 
         close_failed = False
+        self._closing = False
+        self._reopen = False
+        self._close_at = time.monotonic() + self.close_delay_s
         try:
             try:
                 ser.write(self._open_bytes)
@@ -213,7 +227,20 @@ class GateOpener:
             report(True)
 
             if self._close_bytes and self.close_delay_s > 0:
-                time.sleep(self.close_delay_s)
+                # open() may extend _close_at / set _reopen while we wait.
+                while True:
+                    if self._reopen:
+                        self._reopen = False
+                        try:
+                            ser.write(self._open_bytes)
+                            logger.info("gate_reopened", gate_id=self.gate_id)
+                        except Exception as e:
+                            logger.error("gate_reopen_write_failed", gate_id=self.gate_id, error=str(e))
+                    remaining = self._close_at - time.monotonic()
+                    if remaining <= 0:
+                        break
+                    time.sleep(min(remaining, 0.1))
+                self._closing = True
                 try:
                     ser.write(self._close_bytes)
                     logger.info("gate_closed", gate_id=self.gate_id, after_s=self.close_delay_s)

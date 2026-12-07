@@ -162,12 +162,50 @@ async def enforce_snapshot_disk_limit(ctx, *, db_factory=None, snapshot_dir=None
         return {"status": "ok", "disk_pct": round(pct, 1), "deleted_files": 0, "deleted_rows": 0}
 
     logger.warning("snapshot_disk_pressure", disk_pct=round(pct, 1))
+    # Photos of cars still parked are evidence for the exit: never delete them.
+    protected: set[str] = set()
+    try:
+        from api.app.models import ParkingTransaction
+
+        async with db_factory() as db:
+            protected = set(
+                (
+                    await db.execute(
+                        select(Snapshot.filename)
+                        .join(
+                            ParkingTransaction,
+                            ParkingTransaction.id == Snapshot.parking_transaction_id,
+                        )
+                        .where(ParkingTransaction.status == "ACTIVE")
+                    )
+                ).scalars().all()
+            )
+    except Exception as e:
+        # Without the list we can't tell which photos are still needed.
+        logger.error("snapshot_disk_protect_lookup_failed", error=str(e))
+        return {"status": "error", "disk_pct": round(pct, 1), "deleted_files": 0, "deleted_rows": 0}
+
+    files = [
+        f
+        for f in sorted(snapshot_dir.glob("*.jpg"), key=lambda f: f.stat().st_mtime)
+        if f.name not in protected
+    ]
+    # ponytail: something other than snapshots can hold the disk above the
+    # mark (backups, DB, logs); cap each run at half the deletable photos so
+    # one bad hour can't wipe them all. The monitor's disk alert covers the rest.
+    budget = len(files) // 2
     names: list[str] = []
-    for filepath in sorted(snapshot_dir.glob("*.jpg"), key=lambda f: f.stat().st_mtime):
+    for filepath in files[:budget]:
         if _disk_used_pct(snapshot_dir) < SNAPSHOT_DISK_LOW_PCT:
             break
         filepath.unlink(missing_ok=True)
         names.append(filepath.name)
+    if _disk_used_pct(snapshot_dir) >= SNAPSHOT_DISK_LOW_PCT:
+        logger.error(
+            "snapshot_disk_still_full",
+            disk_pct=round(_disk_used_pct(snapshot_dir), 1),
+            deleted_files=len(names),
+        )
 
     deleted_rows = 0
     try:
