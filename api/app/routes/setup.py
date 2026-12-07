@@ -223,11 +223,17 @@ async def enroll_booth(
     # The server's own .env has REDIS_HOST=localhost, useless to a remote
     # booth — and booths never use Redis anyway (booth_bridge is HTTP-only).
     # Base URL deliberately omits the port: parking-api binds 127.0.0.1:8000,
-    # so booths must reach it through nginx on :80. Honor a non-80 port only
-    # if the enrollment request itself arrived on one (proxy/dev setups).
+    # so booths must reach it through nginx. https (nginx :443, self-signed;
+    # the bridge skips verification) keeps the API key off the LAN in clear.
+    # Honor a non-standard port only if the enrollment request itself
+    # arrived on one (proxy/dev setups, plain http).
     server_host = request.url.hostname or "127.0.0.1"
     port = request.url.port
-    base = f"http://{server_host}" if port in (80, None) else f"http://{server_host}:{port}"
+    base = (
+        f"https://{server_host}"
+        if port in (80, 443, None)
+        else f"http://{server_host}:{port}"
+    )
     return EnrollResponse(
         api_base_url=base,
         internal_api_key=settings.internal_api_key,

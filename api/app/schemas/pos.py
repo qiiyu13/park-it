@@ -105,6 +105,8 @@ class BoothHeartbeat(BaseModel):
     ws_clients: int | None = None
     last_card_at: float | None = None  # monotonic seconds; informational
     bridge_version: str | None = None
+    # booth.json default_gate_code is not one of this booth's OUT gates.
+    gate_mismatch: bool | None = None
 
 
 class BoothHeartbeatResponse(BaseModel):

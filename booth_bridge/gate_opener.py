@@ -8,9 +8,10 @@ for autonomous exit flows (UHF auto-success, eMoney auto-success).
 from __future__ import annotations
 
 import asyncio
-import contextlib
 import os
 import time
+from collections.abc import Callable
+from concurrent.futures import ThreadPoolExecutor
 from typing import Any
 
 import serial
@@ -18,6 +19,17 @@ import serial
 from shared.logging import get_logger
 
 logger = get_logger("booth_gate_opener")
+
+# One single-thread executor per relay device: serial writes to the same relay
+# never interleave (two lanes can share one relay, and the refresher rebuilds
+# openers), and a gate cycle never waits behind HTTP polls in the default pool.
+_EXECUTORS: dict[str, ThreadPoolExecutor] = {}
+
+
+def _executor_for(device: str) -> ThreadPoolExecutor:
+    if device not in _EXECUTORS:
+        _EXECUTORS[device] = ThreadPoolExecutor(max_workers=1, thread_name_prefix="gate_opener")
+    return _EXECUTORS[device]
 
 
 class GateOpener:
@@ -32,7 +44,10 @@ class GateOpener:
         self.open_command_hex: str = hw.get("open_command") or gate_config.get("open_command", "")
         self.close_command_hex: str = hw.get("close_command") or gate_config.get("close_command", "")
         self.close_delay_s: float = float(hw.get("close_delay_seconds", 3))
-        self._lock = asyncio.Lock()
+        # Open cycle in progress (open → delay → close) and its "open bytes
+        # written" result; a second open() during the cycle reuses it.
+        self._cycle: asyncio.Future | None = None
+        self._opened: asyncio.Future | None = None
 
         # Resolve commands at construction time so the tech sees in logs
         # exactly how each gate's open/close string was interpreted. A typo
@@ -121,60 +136,96 @@ class GateOpener:
         return decoded
 
     def is_present(self) -> bool:
-        """True if the configured serial device is reachable.
+        """True if the configured serial device exists.
 
-        ``os.path.exists`` alone gives false positives: a stable udev symlink
-        like ``/dev/parking-gate`` can survive after the USB-serial adapter
-        was unplugged (briefly) or the target tty disappeared. Probe the
-        kernel directly with a non-blocking ``os.open`` on the resolved path
-        — if the underlying tty is gone we get ENOENT/ENXIO immediately
-        without blocking on TTY hangup.
+        Resolves the udev symlink (``/dev/parking-gate``) so a dangling link
+        left after an unplug reads as missing. Deliberately does NOT open the
+        tty: this runs every 5s, and each open/close toggles DTR/RTS, which
+        some relay boards treat as a trigger.
         """
         if not self.device:
             return False
         try:
-            real = os.path.realpath(self.device)
+            return os.path.exists(os.path.realpath(self.device))
         except OSError:
             return False
-        if not os.path.exists(real):
-            return False
-        try:
-            fd = os.open(real, os.O_RDWR | os.O_NOCTTY | os.O_NONBLOCK)
-        except OSError:
-            return False
-        with contextlib.suppress(OSError):
-            os.close(fd)
-        return True
 
     async def open(self) -> bool:
-        """Open boom barrier, schedule auto-close. Returns True on serial write success."""
-        async with self._lock:
-            return await asyncio.to_thread(self._open_sync)
+        """Open boom barrier, schedule auto-close.
 
-    def _open_sync(self) -> bool:
+        Returns True as soon as the open bytes are written; the close runs on
+        in the background. A call while a cycle is running returns that
+        cycle's result instead of queueing a second open/close.
+        """
+        if self._cycle is not None and not self._cycle.done() and self._opened is not None:
+            logger.info("gate_open_already_in_progress", gate_id=self.gate_id)
+            return await asyncio.shield(self._opened)
+        loop = asyncio.get_running_loop()
+        opened: asyncio.Future = loop.create_future()
+
+        def _report(ok: bool) -> None:
+            loop.call_soon_threadsafe(lambda: opened.done() or opened.set_result(ok))
+
+        cycle = loop.run_in_executor(_executor_for(self.device), self._open_sync, _report)
+        # Safety net: a cycle that dies before reporting counts as a failed open.
+        cycle.add_done_callback(lambda _f: opened.done() or opened.set_result(False))
+        self._cycle, self._opened = cycle, opened
+        return await asyncio.shield(opened)
+
+    async def send_close(self) -> bool:
+        """Write the close command once (bridge startup: relay may be stuck open)."""
+        if not self._close_bytes:
+            return False
+        loop = asyncio.get_running_loop()
+        return await loop.run_in_executor(_executor_for(self.device), self._close_sync)
+
+    def _close_sync(self) -> bool:
+        try:
+            with serial.Serial(self.device, self.baudrate, timeout=1) as ser:
+                ser.write(self._close_bytes)
+            logger.info("gate_close_sent", gate_id=self.gate_id, device=self.device)
+            return True
+        except Exception as e:
+            logger.error("gate_close_send_failed", gate_id=self.gate_id, error=str(e))
+            return False
+
+    def _open_sync(self, report: Callable[[bool], None]) -> None:
         if not self._open_bytes:
             logger.error("gate_open_no_command", gate_id=self.gate_id)
-            return False
+            report(False)
+            return
         try:
             ser = serial.Serial(self.device, self.baudrate, timeout=1)
         except Exception as e:
             logger.error("gate_serial_open_failed", gate_id=self.gate_id, error=str(e))
-            return False
+            report(False)
+            return
 
+        close_failed = False
         try:
-            ser.write(self._open_bytes)
+            try:
+                ser.write(self._open_bytes)
+            except Exception as e:
+                logger.error("gate_write_failed", gate_id=self.gate_id, error=str(e))
+                report(False)
+                return
             logger.info("gate_opened", gate_id=self.gate_id, device=self.device)
+            report(True)
 
             if self._close_bytes and self.close_delay_s > 0:
                 time.sleep(self.close_delay_s)
-                ser.write(self._close_bytes)
-                logger.info("gate_closed", gate_id=self.gate_id, after_s=self.close_delay_s)
-            return True
-        except Exception as e:
-            logger.error("gate_write_failed", gate_id=self.gate_id, error=str(e))
-            return False
+                try:
+                    ser.write(self._close_bytes)
+                    logger.info("gate_closed", gate_id=self.gate_id, after_s=self.close_delay_s)
+                except Exception as e:
+                    logger.error("gate_close_write_failed_retrying", gate_id=self.gate_id, error=str(e))
+                    close_failed = True
         finally:
             try:
                 ser.close()
             except Exception:
                 pass
+        # Reopen the port and retry once: a relay left latched keeps the
+        # barrier up for every car behind.
+        if close_failed and not self._close_sync():
+            logger.error("gate_close_failed_relay_may_stay_open", gate_id=self.gate_id)

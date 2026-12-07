@@ -120,6 +120,7 @@ class TestBoothHeartbeat:
             "ws_clients": 2,
             "last_card_at": 12345.6,
             "bridge_version": "2.0.0",
+            "gate_mismatch": True,
         }
         before = datetime.now(UTC)
         resp = await client.post(
@@ -141,6 +142,7 @@ class TestBoothHeartbeat:
             "ws_clients": 2,
             "last_card_at": 12345.6,
             "bridge_version": "2.0.0",
+            "gate_mismatch": True,
         }
 
     async def test_subsequent_heartbeat_updates_last_seen_at(

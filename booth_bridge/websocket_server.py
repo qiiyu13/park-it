@@ -1,15 +1,38 @@
 """WebSocket server for POS frontend to access serial devices."""
 
 import asyncio
+import contextlib
 import json
 import urllib.error
+import urllib.parse
 import urllib.request
 
 import websockets
 
+from booth_bridge.api_client import ssl_context_for
 from shared.logging import get_logger
 
 logger = get_logger("booth_ws")
+
+
+def allowed_origins(api_base_url: str | None) -> list[str | None]:
+    """Browser origins allowed to drive this booth's relay and printer.
+
+    The POS page is served by the server in api_base_url (booth PC kiosk:
+    https://SERVER/pos) or by this PC itself (combo kiosk: http://localhost/pos,
+    dev: http://localhost:3000). Only the hostname of api_base_url counts:
+    combo's http://localhost:8000 must still allow the origin http://localhost.
+    None = no Origin header (local non-browser tools); every browser sends one,
+    so a random web page open on the booth PC cannot connect.
+    """
+    hosts = {"localhost", "127.0.0.1"}
+    host = urllib.parse.urlparse(api_base_url or "").hostname
+    if host:
+        hosts.add(host)
+    origins: list[str | None] = [
+        f"{scheme}://{h}" for h in sorted(hosts) for scheme in ("http", "https")
+    ]
+    return [*origins, "http://localhost:3000", None]
 
 
 class WebSocketServer:
@@ -31,6 +54,7 @@ class WebSocketServer:
         max_clients: int = 8,
         outbox=None,
         emoney_init_key: bytes | None = None,
+        origins: list[str | None] | None = None,
     ) -> None:
         self.serial_manager = serial_manager
         self.port = port
@@ -38,6 +62,11 @@ class WebSocketServer:
         self.gate_opener = gate_opener
         self.max_clients = max_clients
         self.outbox = outbox
+        self.origins = origins
+        # Every OUT gate of this booth (learned from /api/pos/pending-open).
+        # They share the booth's relay, so open_gate for any of them is valid.
+        self.booth_gate_codes: set[str] = set()
+        self._ssl = ssl_context_for(api_config["base_url"]) if api_config else None
         self._server = None
         self._clients: set = set()
         self._bg_tasks: set = set()
@@ -80,7 +109,9 @@ class WebSocketServer:
 
     async def start(self) -> None:
         """Start WebSocket server."""
-        self._server = await websockets.serve(self._handle_client, "localhost", self.port)
+        self._server = await websockets.serve(
+            self._handle_client, "localhost", self.port, origins=self.origins
+        )
         logger.info("ws_server_started", port=self.port)
 
     async def stop(self) -> None:
@@ -225,8 +256,13 @@ class WebSocketServer:
                 },
                 method="POST",
             )
-            with urllib.request.urlopen(req, timeout=timeout) as resp:
-                return resp.status, resp.read().decode()
+            try:
+                with urllib.request.urlopen(req, timeout=timeout, context=self._ssl) as resp:
+                    return resp.status, resp.read().decode()
+            except urllib.error.HTTPError as e:
+                # urlopen raises on 4xx/5xx; surface the code so a
+                # deterministic rejection isn't retried as a network blip.
+                return e.code, e.read().decode(errors="replace")
 
         # Bounded in-process retries only cover short API blips; anything
         # longer stays in the outbox for the drain task.
@@ -300,8 +336,11 @@ class WebSocketServer:
             },
             method="POST",
         )
-        with urllib.request.urlopen(req, timeout=10) as resp:
-            return resp.status, resp.read().decode()
+        try:
+            with urllib.request.urlopen(req, timeout=10, context=self._ssl) as resp:
+                return resp.status, resp.read().decode()
+        except urllib.error.HTTPError as e:
+            return e.code, e.read().decode(errors="replace")
 
     async def _handle_client(self, websocket, path=None):
         """Handle a client connection."""
@@ -330,12 +369,19 @@ class WebSocketServer:
 
         try:
             async for message in websocket:
+                request_id = None
+                with contextlib.suppress(Exception):
+                    request_id = json.loads(message).get("request_id")
                 try:
                     result = await self._process_message(message)
-                    await websocket.send(json.dumps(result))
                 except Exception as e:
                     logger.error("message_error", error=str(e))
-                    await websocket.send(json.dumps({"status": False, "error": str(e)}))
+                    result = {"status": False, "error": str(e)}
+                # Echo request_id so the POS can match the reply to its request
+                # (broadcasts share this socket).
+                if request_id is not None:
+                    result = {**result, "request_id": request_id}
+                await websocket.send(json.dumps(result))
         except websockets.exceptions.ConnectionClosed:
             pass
         finally:
@@ -360,25 +406,42 @@ class WebSocketServer:
             if self.gate_opener is None:
                 logger.warning("open_gate_no_opener_configured")
                 return {
+                    "action": "open_gate_result",
                     "status": False,
-                    "error": "gate_opener not configured for this booth",
+                    "error": "konfigurasi palang belum dimuat (server belum terjangkau?)",
                 }
             requested = cmd.get("gate_code")
-            if requested and requested != self.gate_opener.gate_id:
+            if (
+                requested
+                and requested != self.gate_opener.gate_id
+                and requested not in self.booth_gate_codes
+            ):
                 logger.warning(
                     "open_gate_code_mismatch",
                     requested=requested,
                     bound=self.gate_opener.gate_id,
+                    booth_gates=sorted(self.booth_gate_codes),
                 )
                 return {
+                    "action": "open_gate_result",
                     "status": False,
-                    "error": f"gate {requested} not bound to this booth",
+                    "error": f"gate {requested} tidak terdaftar di booth ini",
+                }
+            if not self.gate_opener.is_present():
+                return {
+                    "action": "open_gate_result",
+                    "status": False,
+                    "error": f"relay palang ({self.gate_opener.device}) tidak terhubung",
                 }
             opened = await self.gate_opener.open()
-            return {
+            result = {
+                "action": "open_gate_result",
                 "status": opened,
                 "message": "Gate opened" if opened else "Gate open failed",
             }
+            if not opened:
+                result["error"] = "gagal menulis ke relay palang"
+            return result
 
         elif action == "emoney_check_balance":
             # Forward to e-money reader. The PASSTI transaction takes
