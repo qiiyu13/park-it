@@ -12,6 +12,7 @@ Usage:
 from __future__ import annotations
 
 import argparse
+import os
 import subprocess
 import sys
 from datetime import UTC, datetime, timedelta
@@ -21,7 +22,9 @@ from shared.logging import configure_logging, get_logger
 
 logger = get_logger("backup_verify")
 
-DEFAULT_BACKUP_DIR = "/var/backups/parking"  # backup_database.sh default
+# Same source as backup_database.sh: BACKUP_DIR, which parking-backup.service
+# sets to /var/lib/parking-backups on installed servers.
+DEFAULT_BACKUP_DIR = os.environ.get("BACKUP_DIR", "/var/lib/parking-backups")
 
 
 def find_latest_backup(backup_dir: str) -> Path | None:
