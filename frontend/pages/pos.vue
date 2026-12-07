@@ -947,6 +947,8 @@ async function openGateAction() {
   if (!gateStore.boothConnected || boothWs?.readyState !== WebSocket.OPEN) {
     connectBooth()
     if (!(await waitForBoothConnection(1500))) {
+      gateStore.awaitingGateOpen = true // paid car: retry without a supervisor
+      sound.paymentFailed()
       toast.error('Booth bridge tidak terhubung — reload POS atau cek service booth-bridge-booth di PC kasir')
       return
     }
@@ -1114,6 +1116,11 @@ function disconnectBooth() {
 function handleBoothMessage(data) {
   if (data.request_id && boothPending.has(data.request_id)) {
     boothPending.get(data.request_id)(data)
+    return
+  }
+  // Older bridge (not yet updated) replies to open_gate without request_id.
+  if (!data.request_id && boothPending.size === 1 && ['Gate opened', 'Gate open failed'].includes(data.message)) {
+    boothPending.values().next().value(data)
     return
   }
   // Server-pushed events from booth_bridge (UHF auto-flow, eMoney broadcast)
