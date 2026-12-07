@@ -38,7 +38,7 @@
          the plate/ticket fields the operator is typing into. -->
     <div
       v-if="helpCalls.length"
-      class="pointer-events-none fixed inset-x-0 top-2 z-50 flex flex-col items-center gap-1 px-4"
+      class="pointer-events-none fixed inset-x-0 top-16 z-50 flex flex-col items-center gap-1 px-4"
       role="alert"
     >
       <div
