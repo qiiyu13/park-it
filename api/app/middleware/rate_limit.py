@@ -88,6 +88,8 @@ class RateLimitMiddleware(BaseHTTPMiddleware):
 
         client_ip = self._get_client_ip(request)
         limit_key = self._match_limit(path)
+        if limit_key is None and client_ip in LOOPBACK:
+            return await call_next(request)
         identity = (
             None if path.startswith(STRICT_IP_PREFIXES) else self._identity(request, client_ip)
         )
@@ -95,8 +97,6 @@ class RateLimitMiddleware(BaseHTTPMiddleware):
             max_requests, window = AUTHENTICATED_LIMIT
             redis_key = f"rate_limit:{identity}"
         else:
-            if limit_key is None and client_ip in LOOPBACK:
-                return await call_next(request)
             max_requests, window = self.limits.get(limit_key, self.fallback_limit)
             redis_key = f"rate_limit:{client_ip}:{limit_key or 'default'}"
 
@@ -152,7 +152,7 @@ class RateLimitMiddleware(BaseHTTPMiddleware):
             except Exception:
                 return None
             if payload.get("type") == "access" and payload.get("sub") is not None:
-                return f"user:{payload['sub']}"
+                return f"user:{payload['sub']}:{client_ip}"  # shared booth logins
         return None
 
     def _get_client_ip(self, request: Request) -> str:

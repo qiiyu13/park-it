@@ -231,7 +231,7 @@ class TestIdentityBuckets:
             client.cookies.set("access_token", create_access_token({"sub": "7"}))
             resp = client.post("/api/payments/cash")
         assert resp.headers["X-RateLimit-Limit"] == "600"
-        assert mock_client.client.zadd.call_args[0][0] == "rate_limit:user:7"
+        assert mock_client.client.zadd.call_args[0][0] == "rate_limit:user:7:testclient"
 
     def test_forged_cookie_falls_back_to_ip(self, app):
         with patch("api.app.middleware.rate_limit.redis_client", _full_redis(0)):
@@ -239,6 +239,16 @@ class TestIdentityBuckets:
             client.cookies.set("access_token", "not-a-jwt")
             resp = client.post("/api/payments/cash")
         assert resp.headers["X-RateLimit-Limit"] == "5"
+
+    def test_loopback_exemption_kept_for_logged_in(self, app):
+        from api.app.utils.jwt import create_access_token
+
+        with patch("api.app.middleware.rate_limit.redis_client", _full_redis(9999)):
+            client = TestClient(app)
+            client.cookies.set("access_token", create_access_token({"sub": "7"}))
+            resp = client.get("/other", headers={"X-Real-IP": "127.0.0.1"})
+        assert resp.status_code == 200
+        assert "X-RateLimit-Limit" not in resp.headers
 
     def test_login_stays_ip_limited_even_when_logged_in(self):
         from api.app.utils.jwt import create_access_token
