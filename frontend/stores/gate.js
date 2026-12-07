@@ -148,19 +148,25 @@ export const useGateStore = defineStore('gate', () => {
   /**
    * Confirm cash payment.
    * Returns { success, change_amount, message } — caller handles notifications.
+   * expectedFee = the fare on screen; if the server's fee moved (block
+   * boundary since lookup) it returns { success: false, feeChanged: true, fee }.
    */
-  async function confirmCashPayment({ gateId, gateOutId, paidAmount, vehicleTypeId = null, plateNumber = null, autoOpen = false }) {
+  async function confirmCashPayment({ gateId, gateOutId, paidAmount, expectedFee = null, vehicleTypeId = null, plateNumber = null, autoOpen = false }) {
     isLoading.value = true
     try {
       const { fetchApi } = useApi()
+      const txId = currentTransaction.value?.id
       const res = await fetchApi('/api/payments/cash', {
         method: 'POST',
+        // A retried/double-sent confirm for the same ticket replays the first result.
+        headers: txId ? { 'X-Idempotency-Key': `cash:${txId}` } : {},
         body: JSON.stringify({
           gate_id: gateId,
           gate_out_id: gateOutId,
           barcode: currentTransaction.value?.barcode,
           plate_number: currentTransaction.value?.plate_number || plateNumber,
           paid_amount: paidAmount ?? undefined, // null = server charges the exact fee
+          expected_fee: expectedFee ?? undefined,
           vehicle_type_id: vehicleTypeId,
         }),
       })
@@ -172,6 +178,10 @@ export const useGateStore = defineStore('gate', () => {
       }
       return res
     } catch (err) {
+      if (err.status === 409 && err.data?.fee != null) {
+        if (currentTransaction.value) currentTransaction.value.tariff = err.data.fee
+        return { success: false, feeChanged: true, fee: err.data.fee, message: err.data.message }
+      }
       return { success: false, message: err.message || 'Pembayaran tunai gagal' }
     } finally {
       isLoading.value = false

@@ -26,6 +26,7 @@
           <option value="ACTIVE">Aktif</option>
           <option value="COMPLETED">Selesai</option>
           <option value="LOST_CONTACT">Lost Contact</option>
+          <option value="VOID">Dibatalkan</option>
         </select>
         <Button size="sm" @click="applyTransactionFilter">Filter</Button>
       </div>
@@ -41,8 +42,47 @@
         :total-items="transactionTotal"
         @page-change="handleTransactionPageChange"
         @size-change="handleTransactionSizeChange"
-      />
+      >
+        <template v-if="authStore.isAdmin" #row-actions="{ row }">
+          <Button
+            v-if="row.status === 'ACTIVE'"
+            variant="ghost"
+            size="sm"
+            class="text-muted-foreground hover:bg-destructive/10 hover:text-destructive"
+            @click="openVoid(row)"
+          >
+            Batalkan
+          </Button>
+        </template>
+      </DataTable>
     </div>
+
+    <Dialog :open="!!voidTarget" @update:open="(v) => { if (!v) voidTarget = null }">
+      <DialogContent class="max-w-sm">
+        <DialogHeader>
+          <DialogTitle>Batalkan tiket {{ voidTarget?.barcode || voidTarget?.plate_number || '' }}</DialogTitle>
+        </DialogHeader>
+        <p class="text-sm text-muted-foreground">
+          Untuk tiket aktif yang tidak akan dibayar (tiket tidak tercetak, kendaraan sudah keluar).
+          Tiket ditutup tanpa tarif dan tidak masuk pendapatan. Tercatat di log audit.
+        </p>
+        <label for="void-reason" class="mt-3 block text-xs font-medium text-muted-foreground">Alasan</label>
+        <textarea
+          id="void-reason"
+          v-model="voidReason"
+          rows="3"
+          maxlength="200"
+          class="form-control mt-1 w-full"
+          placeholder="Contoh: printer macet, tiket tidak keluar"
+        />
+        <DialogFooter>
+          <Button variant="outline" @click="voidTarget = null">Kembali</Button>
+          <Button variant="destructive" :disabled="voidReason.trim().length < 3 || voiding" @click="submitVoid">
+            {{ voiding ? 'Membatalkan...' : 'Batalkan tiket' }}
+          </Button>
+        </DialogFooter>
+      </DialogContent>
+    </Dialog>
 
     <!-- Manual Opens tab -->
     <div v-if="activeTab === 'manual-opens'">
@@ -73,10 +113,38 @@
 <script setup>
 import { toast } from 'vue-sonner'
 import { Button } from '~/components/ui/button'
+import { Dialog, DialogContent, DialogFooter, DialogHeader, DialogTitle } from '~/components/ui/dialog'
 
 definePageMeta({ middleware: 'auth' })
 
 const { fetchApi } = useApi()
+const authStore = useAuthStore()
+
+// Admin void for orphan ACTIVE tickets (POST /api/transactions/{id}/void).
+const voidTarget = ref(null)
+const voidReason = ref('')
+const voiding = ref(false)
+function openVoid(row) {
+  voidReason.value = ''
+  voidTarget.value = row
+}
+async function submitVoid() {
+  if (!voidTarget.value) return
+  voiding.value = true
+  try {
+    await fetchApi(`/api/transactions/${voidTarget.value.id}/void`, {
+      method: 'POST',
+      body: JSON.stringify({ reason: voidReason.value.trim() }),
+    })
+    toast.success('Tiket dibatalkan')
+    voidTarget.value = null
+    loadTransactions()
+  } catch (err) {
+    toast.error(`Gagal membatalkan: ${err.message}`)
+  } finally {
+    voiding.value = false
+  }
+}
 const { formatCurrency } = useFormatters()
 
 // Gate id/code → name lookup so log tables show "Gate Keluar 1" not "5"/"GOUT-01".

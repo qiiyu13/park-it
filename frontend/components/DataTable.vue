@@ -184,6 +184,7 @@ const ENUM_BADGES = {
   COMPLETED: { variant: 'success', label: 'Selesai' },
   SUCCESS: { variant: 'success', label: 'Sukses' },
   LOST_CONTACT: { variant: 'warning', label: 'Lost Contact' },
+  VOID: { variant: 'secondary', label: 'Dibatalkan' },
   TIMEOUT: { variant: 'warning', label: 'Timeout' },
   FAILED: { variant: 'destructive', label: 'Gagal' },
   CORRECTION_FAILED: { variant: 'destructive', label: 'Koreksi Gagal' },
