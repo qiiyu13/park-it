@@ -140,7 +140,7 @@ async def test_booth_receipt_is_queued_for_the_bridge(
     }
     await pw._deliver(b"\x1b@STRUK", config["mode"], config)
 
-    app.dependency_overrides[require_api_key] = lambda: True
+    app.dependency_overrides[require_api_key] = lambda: None  # legacy global key
     jobs = (await client.post("/api/pos/pending-print", json={"booth_code": "BOOTH"})).json()["jobs"]
     assert [(base64.b64decode(j["data_b64"]), j["device"]) for j in jobs] == [
         (b"\x1b@STRUK", "/dev/usb/lp0")
