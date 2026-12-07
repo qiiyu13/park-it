@@ -139,6 +139,8 @@ async def test_vehicle_backs_up_returns_to_idle(controller_sim, clean_redis):
         await asyncio.sleep(0.3)
         assert daemon.state == STATE_WAITING_INPUT, f"got {daemon.state}"
 
+        # A release within 2s is a momentary button, not a car backing up.
+        await asyncio.sleep(2.0)
         controller_sim.set_in1(False)
         await asyncio.sleep(0.3)
         assert daemon.state == STATE_IDLE, f"got {daemon.state}"
