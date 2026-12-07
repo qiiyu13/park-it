@@ -8,7 +8,12 @@ from fastapi import APIRouter, Depends, HTTPException, Request, status
 from sqlalchemy import func, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from api.app.middleware.api_key import require_api_key
+from api.app.middleware.api_key import (
+    Booth,
+    ensure_booth_code,
+    new_booth_key,
+    require_api_key,
+)
 from api.app.middleware.auth import require_admin, require_auth, require_operator
 from api.app.models.gate import Gate
 from api.app.models.parking_transaction import ParkingTransaction
@@ -175,7 +180,7 @@ async def get_shift_summary(
 async def booth_heartbeat(
     payload: BoothHeartbeat,
     db: AsyncSession = Depends(get_db),
-    _: bool = Depends(require_api_key),
+    booth: Booth = Depends(require_api_key),
 ) -> BoothHeartbeatResponse:
     """Booth liveness check.
 
@@ -188,6 +193,7 @@ async def booth_heartbeat(
     A heartbeat for an unknown booth_code is rejected with 404 rather than
     silently auto-creating a Pos row — the wizard owns booth registration.
     """
+    ensure_booth_code(booth, payload.booth_code)
     result = await db.execute(select(Pos).where(Pos.code == payload.booth_code))
     pos = result.scalar_one_or_none()
     if pos is None:
@@ -214,7 +220,7 @@ async def booth_heartbeat(
 async def register_booth(
     payload: BoothRegisterRequest,
     db: AsyncSession = Depends(get_db),
-    _: bool = Depends(require_api_key),
+    booth: Booth = Depends(require_api_key),
 ) -> PosResponse:
     """Enrolled booth self-registration (machine-to-machine).
 
@@ -222,6 +228,7 @@ async def register_booth(
     completed enrollment already holds the server-wide API key, so creating
     its own row is no additional privilege. Idempotent by booth_code.
     """
+    ensure_booth_code(booth, payload.booth_code)
     gate = None
     if payload.default_gate_code:
         gate = (
@@ -229,6 +236,10 @@ async def register_booth(
                 select(Gate).where(Gate.code == payload.default_gate_code)
             )
         ).scalar_one_or_none()
+    if booth is not None and gate is not None and gate.pos_id not in (None, booth["pos_id"]):
+        raise HTTPException(
+            status_code=status.HTTP_403_FORBIDDEN, detail="Gate belongs to another booth"
+        )
 
     result = await db.execute(select(Pos).where(Pos.code == payload.booth_code))
     pos = result.scalar_one_or_none()
@@ -286,6 +297,22 @@ async def create_pos(
     await db.refresh(pos)
     logger.info("pos_created", pos_id=pos.id, code=pos.code)
     return PosResponse.model_validate(pos)
+
+
+@router.post("/{pos_id}/rotate-key")
+async def rotate_pos_key(
+    pos_id: int,
+    db: AsyncSession = Depends(get_db),
+    current_user: dict = Depends(require_admin),
+) -> dict:
+    """Issue a new booth API key (shown once); the old key stops working now."""
+    pos = await db.get(Pos, pos_id)
+    if pos is None:
+        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="POS not found")
+    key = new_booth_key(pos)
+    await db.commit()
+    logger.info("pos_key_rotated", pos_id=pos.id, code=pos.code, by=current_user.get("sub"))
+    return {"pos_id": pos.id, "code": pos.code, "api_key": key}
 
 
 @router.get("/{pos_id}", response_model=PosResponse)
@@ -396,7 +423,7 @@ async def reprint_last_receipt(
 @router.post("/pending-print")
 async def take_pending_print(
     payload: PendingOpenRequest,
-    _: bool = Depends(require_api_key),
+    booth: Booth = Depends(require_api_key),
 ) -> dict:
     """Booth bridge poller: take queued print jobs for printers on this booth PC.
 
@@ -409,6 +436,8 @@ async def take_pending_print(
     import time
 
     from workers.critical.print_worker import BOOTH_PRINT_MAX_AGE_S, booth_print_key
+
+    ensure_booth_code(booth, payload.booth_code)
 
     await redis_client.connect()
     raw_jobs = await redis_client.client.lpop(booth_print_key(payload.booth_code), 10) or []
@@ -436,7 +465,7 @@ async def take_pending_print(
 async def take_pending_open(
     payload: PendingOpenRequest,
     db: AsyncSession = Depends(get_db),
-    _: bool = Depends(require_api_key),
+    booth: Booth = Depends(require_api_key),
 ) -> dict:
     """Booth bridge poller: take a queued open for any OUT gate of this booth.
 
@@ -446,6 +475,7 @@ async def take_pending_open(
     gates it owns, so it accepts opens for all of them (POS default lane may
     differ from booth.json default_gate_code).
     """
+    ensure_booth_code(booth, payload.booth_code)
     pos = (
         await db.execute(select(Pos).where(Pos.code == payload.booth_code))
     ).scalar_one_or_none()

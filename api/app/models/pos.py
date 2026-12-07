@@ -33,6 +33,9 @@ class Pos(Base, IntPKMixin, TimestampMixin):
 
     is_active: Mapped[bool] = mapped_column(Boolean, default=True, nullable=False)
 
+    # sha256 hex of this booth's X-API-Key (the key itself is shown once).
+    api_key_hash: Mapped[str | None] = mapped_column(String(64), unique=True, nullable=True)
+
     # Liveness — booth_bridge POSTs /api/pos/heartbeat every 15s. Admin UI
     # treats now() - last_seen_at > 60s as stale, > 5m as offline.
     last_seen_at: Mapped[datetime | None] = mapped_column(

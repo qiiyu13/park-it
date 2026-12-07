@@ -6,7 +6,7 @@ from fastapi import APIRouter, Depends, Header, HTTPException, Request
 from fastapi.responses import JSONResponse
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from api.app.middleware.api_key import require_api_key
+from api.app.middleware.api_key import Booth, ensure_booth_gate, require_api_key
 from api.app.middleware.auth import require_operator
 from api.app.middleware.metrics import payment_attempts_total, payment_success_total
 from api.app.schemas.payment import (
@@ -349,9 +349,10 @@ async def rfid_booth(
     request: Request,
     payment: RfidPaymentRequest,
     db: AsyncSession = Depends(get_db, scope="function"),
-    api_key: str = Depends(require_api_key),
+    booth: Booth = Depends(require_api_key),
 ) -> PaymentResponse:
     """Process RFID member exit triggered by booth_bridge UHF reader (machine-to-machine)."""
+    await ensure_booth_gate(db, booth, gate_id=payment.gate_out_id, gate_code=payment.gate_id)
     await enforce_booth_rate_limit(payment.gate_id)
     payment_attempts_total.labels(method="rfid").inc()
     try:
@@ -387,9 +388,10 @@ async def emoney_booth_result(
     request: Request,
     result: EmoneyResultRequest,
     db: AsyncSession = Depends(get_db, scope="function"),
-    api_key: str = Depends(require_api_key),
+    booth: Booth = Depends(require_api_key),
 ) -> PaymentResponse:
     """Process e-money deduct result from booth bridge (machine-to-machine)."""
+    await ensure_booth_gate(db, booth, gate_id=result.gate_out_id, gate_code=result.gate_id)
     await enforce_booth_rate_limit(result.gate_id)
     return await _handle_emoney_result(db, request, result, None)
 

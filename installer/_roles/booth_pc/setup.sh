@@ -233,42 +233,6 @@ phase_configure() {
         fi
     fi
 
-    # Enroll over the network: the server prints an enrollment token at the end
-    # of its install. We redeem it for the INTERNAL_API_KEY instead of
-    # hand-copying the key (typos there = silent 401 at runtime).
-    #
-    # Port 80 (nginx), NOT 8000: parking-api binds 127.0.0.1:8000 on the
-    # server, so any URL with :8000 is connection-refused from this machine.
-    if ! $NON_INTERACTIVE; then
-        read -rp "Server enrollment token (printed by the server installer): " ENROLL_TOKEN
-    fi
-    if [[ -z "$ENROLL_TOKEN" ]]; then
-        error "Enrollment token is required — get it from the server install summary or run scripts/regen-enroll-token.sh on the server."
-        exit 1
-    fi
-
-    # Codes are generated uppercase; accept lowercase typing too.
-    ENROLL_TOKEN=$(printf '%s' "$ENROLL_TOKEN" | tr 'a-z' 'A-Z')
-
-    ENROLL_URL="http://${SERVER_IP}/api/setup/enroll"
-    info "Enrolling with ${ENROLL_URL} ..."
-    ENROLL_JSON=$(curl -fsS -X POST "$ENROLL_URL" \
-        -H "Content-Type: application/json" \
-        -d "{\"token\":\"${ENROLL_TOKEN}\"}" 2>/dev/null) || {
-        error "Enrollment failed — server unreachable or token invalid (HTTP error from ${ENROLL_URL})."
-        error "Check the server IP, that nginx + parking-api are up on the server, and the token is current (24h)."
-        exit 1
-    }
-
-    # Parse the JSON response (no jq dependency).
-    INTERNAL_API_KEY=$(python3 -c 'import sys,json; print(json.load(sys.stdin)["internal_api_key"])' <<<"$ENROLL_JSON" 2>/dev/null || true)
-    API_BASE_URL=$(python3 -c 'import sys,json; print(json.load(sys.stdin).get("api_base_url",""))' <<<"$ENROLL_JSON" 2>/dev/null || true)
-    if [[ -z "$INTERNAL_API_KEY" ]]; then
-        error "Enrollment response had no internal_api_key. Raw response: ${ENROLL_JSON}"
-        exit 1
-    fi
-    ok "Enrolled — received API key from server"
-
     if $NON_INTERACTIVE; then
         BOOTH_NAME="$NI_BOOTH_NAME"
         BOOTH_CODE="$NI_BOOTH_CODE"
@@ -303,6 +267,42 @@ phase_configure() {
     fi
     # Strip quotes/backslashes from the free-text name so the JSON stays valid.
     BOOTH_NAME="${BOOTH_NAME//\"/}"; BOOTH_NAME="${BOOTH_NAME//\\/}"
+
+    # Enroll over the network: the server prints an enrollment token at the end
+    # of its install. We redeem it for this booth's own API key (sent with the
+    # booth code) instead of hand-copying a key (typos = silent 401 at runtime).
+    #
+    # Port 80 (nginx), NOT 8000: parking-api binds 127.0.0.1:8000 on the
+    # server, so any URL with :8000 is connection-refused from this machine.
+    if ! $NON_INTERACTIVE; then
+        read -rp "Server enrollment token (printed by the server installer): " ENROLL_TOKEN
+    fi
+    if [[ -z "$ENROLL_TOKEN" ]]; then
+        error "Enrollment token is required — get it from the server install summary or run scripts/regen-enroll-token.sh on the server."
+        exit 1
+    fi
+
+    # Codes are generated uppercase; accept lowercase typing too.
+    ENROLL_TOKEN=$(printf '%s' "$ENROLL_TOKEN" | tr 'a-z' 'A-Z')
+
+    ENROLL_URL="http://${SERVER_IP}/api/setup/enroll"
+    info "Enrolling with ${ENROLL_URL} ..."
+    ENROLL_JSON=$(curl -fsS -X POST "$ENROLL_URL" \
+        -H "Content-Type: application/json" \
+        -d "{\"token\":\"${ENROLL_TOKEN}\",\"booth_code\":\"${BOOTH_CODE}\"}" 2>/dev/null) || {
+        error "Enrollment failed — server unreachable or token invalid (HTTP error from ${ENROLL_URL})."
+        error "Check the server IP, that nginx + parking-api are up on the server, and the token is current (24h)."
+        exit 1
+    }
+
+    # Parse the JSON response (no jq dependency).
+    INTERNAL_API_KEY=$(python3 -c 'import sys,json; print(json.load(sys.stdin)["internal_api_key"])' <<<"$ENROLL_JSON" 2>/dev/null || true)
+    API_BASE_URL=$(python3 -c 'import sys,json; print(json.load(sys.stdin).get("api_base_url",""))' <<<"$ENROLL_JSON" 2>/dev/null || true)
+    if [[ -z "$INTERNAL_API_KEY" ]]; then
+        error "Enrollment response had no internal_api_key. Raw response: ${ENROLL_JSON}"
+        exit 1
+    fi
+    ok "Enrolled — received API key from server"
 
     # ── Stable serial device detection ────────────────────────────────────────
     # Instead of guessing /dev/ttyUSB0/1/2 (which renumber on reboot/replug),

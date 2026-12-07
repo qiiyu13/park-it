@@ -65,6 +65,8 @@ class Settings(BaseSettings):
         default="http://localhost:3000,http://127.0.0.1:3000", alias="CORS_ORIGINS"
     )
     internal_api_key: str | None = Field(default=None, alias="INTERNAL_API_KEY")
+    # Booths now get per-booth keys; set false once every booth.json carries one.
+    allow_global_booth_key: bool = Field(default=True, alias="ALLOW_GLOBAL_BOOTH_KEY")
     # Test-only escape hatch for automated UI suites. Never enable in production.
     rate_limit_disabled: bool = Field(default=False, alias="RATE_LIMIT_DISABLED")
 

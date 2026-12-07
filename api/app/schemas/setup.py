@@ -25,6 +25,9 @@ class EnrollRequest(BaseModel):
     """Booth enrollment body — token minted by the server installer."""
 
     token: str = Field(..., min_length=8, max_length=128)
+    # Present (new installers): the booth gets its own API key instead of the
+    # server-wide one. Absent: legacy global key.
+    booth_code: str | None = Field(None, max_length=20, pattern=r"^[A-Za-z0-9_-]+$")
 
 
 class EnrollResponse(BaseModel):

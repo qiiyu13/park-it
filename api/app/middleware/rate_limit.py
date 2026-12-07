@@ -143,6 +143,11 @@ class RateLimitMiddleware(BaseHTTPMiddleware):
         expected = get_settings().internal_api_key
         if api_key and expected and secrets.compare_digest(api_key, expected):
             return f"apikey:{client_ip}"  # one shared key, so bucket per booth
+        if api_key:
+            from api.app.middleware.api_key import hash_key, known_booth_key_hashes
+
+            if hash_key(api_key) in known_booth_key_hashes:
+                return f"apikey:{client_ip}"
         token = request.cookies.get("access_token")
         if token:
             from api.app.utils.jwt import decode_token

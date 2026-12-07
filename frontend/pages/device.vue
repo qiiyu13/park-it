@@ -110,7 +110,17 @@
 
     <!-- POS Booths -->
     <div v-if="activeTab === 'pos'">
-      <DataTable :data="posList" :columns="posColumns" :loading="loadingPos" @add="openPosModal()" @edit="openPosModal" @delete="confirmDeletePos" />
+      <DataTable :data="posList" :columns="posColumns" :loading="loadingPos" @add="openPosModal()" @edit="openPosModal" @delete="confirmDeletePos">
+        <template #row-actions="{ row }">
+          <button
+            class="rounded-md px-2 py-1 text-xs font-medium text-muted-foreground transition-colors hover:bg-surface-hover hover:text-foreground"
+            title="Buat kunci API baru untuk booth ini"
+            @click="openKeyDialog(row)"
+          >
+            Buat kunci baru
+          </button>
+        </template>
+      </DataTable>
     </div>
 
     <!-- Cameras -->
@@ -204,6 +214,44 @@
 
     <GateLogDialog v-model:open="logDialogVisible" :gate="logTarget" />
 
+    <Dialog :open="!!keyTarget" @update:open="(v) => { if (!v) closeKeyDialog() }">
+      <DialogContent class="max-w-lg">
+        <DialogHeader>
+          <DialogTitle>Kunci API — {{ keyTarget?.name }} ({{ keyTarget?.code }})</DialogTitle>
+        </DialogHeader>
+        <template v-if="!newKey">
+          <p class="text-sm text-muted-foreground">
+            Kunci lama booth ini langsung tidak berlaku. Booth akan berhenti terhubung ke server
+            sampai kunci baru dipasang di <code>/etc/parking/booth.json</code> (field <code>api_key</code>)
+            dan <code>booth-bridge</code> di-restart.
+          </p>
+          <p v-if="keyError" class="text-sm font-medium text-destructive">{{ keyError }}</p>
+          <DialogFooter>
+            <Button variant="outline" @click="closeKeyDialog">Batal</Button>
+            <Button variant="destructive" :disabled="keyLoading" @click="rotateKey">
+              {{ keyLoading ? 'Membuat…' : 'Buat kunci baru' }}
+            </Button>
+          </DialogFooter>
+        </template>
+        <template v-else>
+          <p class="text-sm text-muted-foreground">Kunci ini hanya ditampilkan sekali. Salin sekarang.</p>
+          <div class="flex gap-2">
+            <input
+              :value="newKey"
+              readonly
+              class="flex-1 rounded-md border border-border bg-transparent px-3 py-2 font-mono text-sm"
+              aria-label="Kunci API baru"
+              @focus="$event.target.select()"
+            >
+            <Button variant="outline" @click="copyKey">{{ keyCopied ? 'Tersalin' : 'Salin' }}</Button>
+          </div>
+          <DialogFooter>
+            <Button @click="closeKeyDialog">Selesai</Button>
+          </DialogFooter>
+        </template>
+      </DialogContent>
+    </Dialog>
+
     <Dialog :open="cameraTestVisible" @update:open="(v) => { if (!v) cameraTestVisible = false }">
       <DialogContent class="max-w-3xl">
         <DialogHeader>
@@ -222,7 +270,8 @@ import GateStatusCard from '~/components/dashboard/GateStatusCard.vue'
 import StatusPill from '~/components/setup/StatusPill.vue'
 import DeviceProbeRow from '~/components/setup/DeviceProbeRow.vue'
 import GateLogDialog from '~/components/device/GateLogDialog.vue'
-import { Dialog, DialogContent, DialogHeader, DialogTitle } from '~/components/ui/dialog'
+import { Dialog, DialogContent, DialogFooter, DialogHeader, DialogTitle } from '~/components/ui/dialog'
+import { Button } from '~/components/ui/button'
 
 definePageMeta({ middleware: 'auth' })
 
@@ -311,6 +360,43 @@ async function testCameraRow(camera) {
   } finally {
     cameraTestLoading.value = false
     testingCameraId.value = null
+  }
+}
+
+// Booth API key rotation: confirm, then show the new key once.
+const keyTarget = ref(null)
+const newKey = ref('')
+const keyLoading = ref(false)
+const keyError = ref('')
+const keyCopied = ref(false)
+function openKeyDialog(pos) {
+  keyTarget.value = pos
+  newKey.value = ''
+  keyError.value = ''
+  keyCopied.value = false
+}
+function closeKeyDialog() {
+  keyTarget.value = null
+  newKey.value = ''
+}
+async function rotateKey() {
+  keyLoading.value = true
+  keyError.value = ''
+  try {
+    const res = await fetchApi(`/api/pos/${keyTarget.value.id}/rotate-key`, { method: 'POST' })
+    newKey.value = res.api_key
+  } catch (err) {
+    keyError.value = err.message || 'Gagal membuat kunci'
+  } finally {
+    keyLoading.value = false
+  }
+}
+async function copyKey() {
+  try {
+    await navigator.clipboard.writeText(newKey.value)
+    keyCopied.value = true
+  } catch {
+    // No clipboard API on plain-http pages: the input stays selectable instead.
   }
 }
 

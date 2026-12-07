@@ -26,6 +26,7 @@ from fastapi import APIRouter, Depends, HTTPException, Request, Response, status
 from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 
+from api.app.middleware.api_key import new_booth_key
 from api.app.middleware.auth import get_current_user
 from api.app.models.gate import Gate
 from api.app.models.pos import Pos
@@ -187,6 +188,7 @@ async def redeem_token(
 async def enroll_booth(
     body: EnrollRequest,
     request: Request,
+    db: AsyncSession = Depends(get_db, scope="function"),
 ) -> EnrollResponse:
     """Hand a booth PC the secrets it needs to join this server.
 
@@ -211,15 +213,26 @@ async def enroll_booth(
             detail="Invalid enrollment token",
         )
 
-    settings = get_settings()
-    if not settings.internal_api_key:
-        raise HTTPException(
-            status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
-            detail="Server has no INTERNAL_API_KEY configured — cannot enroll booths.",
-        )
-
     client = request.client.host if request.client else "unknown"
-    logger.info("booth_enrolled", source_ip=client)
+    if body.booth_code:
+        # Per-booth key. Re-enrolling a booth code replaces its key; the row's
+        # real name/gate come from /api/pos/register right after.
+        pos = (
+            await db.execute(select(Pos).where(Pos.code == body.booth_code))
+        ).scalar_one_or_none()
+        if pos is None:
+            pos = Pos(name=body.booth_code, code=body.booth_code, booth_peripherals={})
+            db.add(pos)
+        api_key = new_booth_key(pos)
+        await db.commit()
+    else:
+        api_key = get_settings().internal_api_key or ""
+        if not api_key:
+            raise HTTPException(
+                status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
+                detail="Server has no INTERNAL_API_KEY configured — cannot enroll booths.",
+            )
+    logger.info("booth_enrolled", source_ip=client, booth_code=body.booth_code)
     # The server's own .env has REDIS_HOST=localhost, useless to a remote
     # booth — and booths never use Redis anyway (booth_bridge is HTTP-only).
     # Base URL deliberately omits the port: parking-api binds 127.0.0.1:8000,
@@ -236,7 +249,7 @@ async def enroll_booth(
     )
     return EnrollResponse(
         api_base_url=base,
-        internal_api_key=settings.internal_api_key,
+        internal_api_key=api_key,
     )
 
 
