@@ -525,6 +525,8 @@ EOF
 [Unit]
 Description=Parking Booth Bridge — ${BOOTH_NAME}
 After=network.target
+# Never give up restarting (default: stop after 5 starts in 10 s).
+StartLimitIntervalSec=0
 
 [Service]
 Type=simple
@@ -550,6 +552,10 @@ EOF
     systemctl enable "$(basename "$SERVICE_FILE")"
     systemctl start "$(basename "$SERVICE_FILE")"
     ok "Booth bridge service installed and started"
+
+    # Site monitor (Telegram alerts). Never fails the install.
+    bash "$PROJECT_ROOT/scripts/monitoring/install.sh" \
+        || warn "Site monitor not installed — later: sudo $PROJECT_ROOT/scripts/monitoring/install.sh"
 
     # Exit lanes have NO daemon (gate_out removed in f4a3eb0). booth_bridge's
     # gate_opener drives the local relay directly.

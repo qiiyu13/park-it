@@ -1,4 +1,6 @@
 [Unit]
+# Never give up restarting (default: stop after 5 starts in 10 s).
+StartLimitIntervalSec=0
 Description=E-Parking API (FastAPI + Gunicorn)
 # Ubuntu's Redis unit is redis-server.service (redis.service does not exist,
 # so the old Wants= gave us no ordering guarantee vs Redis at boot).

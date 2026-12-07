@@ -1,7 +1,10 @@
 [Unit]
+# Never give up restarting (default: stop after 5 starts in 10 s).
+StartLimitIntervalSec=0
 Description=E-Parking Gate-In Daemon for Gate %i
 Requires=redis-server.service
-After=network.target redis-server.service
+Wants=postgresql.service
+After=network.target redis-server.service postgresql.service
 
 [Service]
 Type=simple

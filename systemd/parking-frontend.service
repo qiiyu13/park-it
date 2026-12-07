@@ -1,4 +1,6 @@
 [Unit]
+# Never give up restarting (default: stop after 5 starts in 10 s).
+StartLimitIntervalSec=0
 Description=E-Parking Frontend (Nuxt SSR)
 After=network.target parking-api.service
 Wants=parking-api.service

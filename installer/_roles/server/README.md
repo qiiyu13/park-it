@@ -152,7 +152,13 @@ sudo systemctl enable --now parking-daemon-gate-in@GIN-02
 ```bash
 curl http://localhost/api/health
 # Expected: {"status":"ok"}
+curl 'http://localhost/api/health?detailed=true'
+# Also checks Postgres + Redis; "status":"degraded" when either is down
 ```
+
+The installer also installs the site monitor (`scripts/monitoring`, 1-minute timer) with
+`HEALTH_URL=http://127.0.0.1/api/health?detailed=true`. Put the Telegram bot token and chat id
+in `/etc/parking/monitor.env`, then test: `sudo python3 /opt/parking-monitor/parking_monitor.py --test`.
 
 ### 5. Change Default Passwords
 

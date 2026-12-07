@@ -273,6 +273,14 @@ step "6/12 — Configuring Redis"
 
 systemctl enable redis-server
 systemctl start redis-server
+# Ubuntu default is RDB snapshots only: a power cut loses the last minutes of
+# queued print jobs and gate commands. AOF keeps them. noeviction: streams and
+# job queues must never be silently evicted under memory pressure.
+redis-cli CONFIG SET appendonly yes >/dev/null \
+    && redis-cli CONFIG SET maxmemory-policy noeviction >/dev/null \
+    && redis-cli CONFIG REWRITE >/dev/null \
+    && ok "Redis: AOF on, maxmemory-policy noeviction" \
+    || warn "Could not set Redis appendonly/noeviction — set them in /etc/redis/redis.conf"
 ok "Redis enabled and started"
 
 # ── 7. Clone and install application ──────────────────────────────────────────
@@ -648,6 +656,11 @@ if $QUICK; then
     fi
 
 fi
+
+# Site monitor (Telegram alerts on errors, API health, disk). Installed before
+# the verification gate: it matters most when the install is broken.
+bash "$PROJECT_ROOT/scripts/monitoring/install.sh" "http://127.0.0.1/api/health?detailed=true" \
+    || warn "Site monitor not installed — later: sudo $PROJECT_ROOT/scripts/monitoring/install.sh 'http://127.0.0.1/api/health?detailed=true'"
 
 # ── Post-install verification (HARD GATE) ────────────────────────────────────
 # Runs LAST: the banner below never prints unless provisioning succeeded and the

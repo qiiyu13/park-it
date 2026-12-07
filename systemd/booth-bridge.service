@@ -1,4 +1,6 @@
 [Unit]
+# Never give up restarting (default: stop after 5 starts in 10 s).
+StartLimitIntervalSec=0
 Description=Parking Booth Bridge — Serial to WebSocket
 After=network.target
 
