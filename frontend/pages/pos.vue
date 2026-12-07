@@ -44,9 +44,9 @@
       <div
         v-for="call in helpCalls"
         :key="call.id"
-        class="pointer-events-auto flex w-full max-w-xl items-center justify-between gap-3 rounded-md bg-destructive px-3 py-1.5 text-white shadow-lg"
+        class="pointer-events-auto flex w-full max-w-3xl items-center justify-between gap-3 rounded-md bg-destructive px-3 py-1.5 text-white shadow-lg"
       >
-        <span class="truncate text-base font-bold tracking-tight">
+        <span class="text-base font-bold leading-snug tracking-tight">
           <template v-if="!call.alert_type || call.alert_type === 'HELP_REQUEST'">
             {{ call.gate_name || call.gate_code }} MEMBUTUHKAN BANTUAN
           </template>
