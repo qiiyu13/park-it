@@ -345,6 +345,8 @@ async def test_consumer_group_recreated_on_daemon_restart(reset_redis_singleton,
 async def test_unacked_command_redelivered(reset_redis_singleton, cleaned_redis, gate_in_config):
     """Commands that are not ACKed should be available for redelivery."""
     await redis_client.connect()
+    # Leftovers from an earlier run would add to the pending count below.
+    await redis_client.client.delete("parking.commands.integration-pending")
 
     # Use a separate daemon gate_id to avoid interfering with integration_daemon fixture
     daemon = IntegrationDaemon("integration-pending", gate_in_config)
