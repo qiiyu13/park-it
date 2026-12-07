@@ -28,7 +28,7 @@ async def list_shift_assignments(
     shift_id: int | None = None,
     gate_id: int | None = None,
     worker_id: int | None = None,
-    db: AsyncSession = Depends(get_db),
+    db: AsyncSession = Depends(get_db, scope="function"),
     current_user: dict = Depends(require_admin),
 ) -> list[ShiftAssignmentResponse]:
     """List shift assignments with optional filters."""
@@ -49,7 +49,7 @@ async def list_shift_assignments(
 @router.post("", response_model=ShiftAssignmentResponse, status_code=status.HTTP_201_CREATED)
 async def create_shift_assignment(
     data: ShiftAssignmentCreate,
-    db: AsyncSession = Depends(get_db),
+    db: AsyncSession = Depends(get_db, scope="function"),
     current_user: dict = Depends(require_admin),
 ) -> ShiftAssignmentResponse:
     """Create a shift assignment (assign worker to shift at booth on date)."""
@@ -92,7 +92,7 @@ async def create_shift_assignment(
 async def update_shift_assignment(
     assignment_id: int,
     data: ShiftAssignmentUpdate,
-    db: AsyncSession = Depends(get_db),
+    db: AsyncSession = Depends(get_db, scope="function"),
     current_user: dict = Depends(require_admin),
 ) -> ShiftAssignmentResponse:
     """Update a shift assignment (reassign worker or update notes)."""
@@ -114,7 +114,7 @@ async def update_shift_assignment(
 @router.delete("/{assignment_id}", response_model=SuccessResponse)
 async def delete_shift_assignment(
     assignment_id: int,
-    db: AsyncSession = Depends(get_db),
+    db: AsyncSession = Depends(get_db, scope="function"),
     current_user: dict = Depends(require_admin),
 ) -> SuccessResponse:
     """Delete a shift assignment."""

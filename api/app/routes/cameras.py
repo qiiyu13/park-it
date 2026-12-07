@@ -62,7 +62,7 @@ async def _camera_reachable(url: str | None, timeout: float = 2.0) -> bool:
 
 @router.get("/status/summary")
 async def camera_status_summary(
-    db: AsyncSession = Depends(get_db),
+    db: AsyncSession = Depends(get_db, scope="function"),
     current_user: dict = Depends(require_admin),
 ) -> dict[int, bool]:
     """Network reachability per active camera id, probed concurrently."""
@@ -77,7 +77,7 @@ async def camera_status_summary(
 @router.get("/{camera_id}/test")
 async def test_camera(
     camera_id: int,
-    db: AsyncSession = Depends(get_db),
+    db: AsyncSession = Depends(get_db, scope="function"),
     current_user: dict = Depends(require_admin),
 ) -> dict:
     """Proxy a snapshot from this camera and return it as base64 JPEG.
@@ -146,7 +146,7 @@ async def test_camera(
 @router.get("/{camera_id}/snapshot")
 async def camera_snapshot(
     camera_id: int,
-    db: AsyncSession = Depends(get_db),
+    db: AsyncSession = Depends(get_db, scope="function"),
     current_user: dict = Depends(require_auth),
 ) -> Response:
     """Serve the latest JPEG so browsers can show a live-ish preview.
@@ -188,7 +188,7 @@ async def camera_snapshot(
 @router.get("/{camera_id}/stream")
 async def camera_stream(
     camera_id: int,
-    db: AsyncSession = Depends(get_db),
+    db: AsyncSession = Depends(get_db, scope="function"),
     current_user: dict = Depends(require_auth),
 ):
     """Live MJPEG stream (multipart/x-mixed-replace) for the operator POS.

@@ -804,10 +804,18 @@ async function confirmCashPayment(amount) {
       gateId: gateCode,
       gateOutId: selectedGate.value.id,
       paidAmount: amount,
+      expectedFee: displayTariff.value,
       vehicleTypeId: activeVehicleTypeId.value,
       plateNumber: pendingPlate.value || null,
       autoOpen: cashAutoOpen.value,
     })
+    if (result?.feeChanged) {
+      // Fare moved since the scan: show the new one, the operator confirms again.
+      displayTariff.value = result.fee
+      toast.warning(`Tarif berubah: Rp ${result.fee.toLocaleString('id-ID')} — konfirmasi ulang`)
+      return
+    }
+    if (result?.receipt_failed) toast.warning('Struk gagal dikirim ke printer — cetak ulang (F12)')
     if (result?.success) {
       sound.paymentSuccess()
       posSession.addCashPayment(result.fee ?? (amount - (result.change_amount || 0)))

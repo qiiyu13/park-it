@@ -7,8 +7,9 @@ import pytest
 import pytest_asyncio
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from api.app.models import Member, ParkingTransaction
+from api.app.models import EmoneyTransaction, Member, ParkingTransaction, VehicleType
 from api.app.services.payment import (
+    FeeChangedError,
     process_cash_payment,
     process_emoney_deduct,
     process_emoney_result,
@@ -19,12 +20,20 @@ from shared.events import DeductStatus
 
 
 @pytest_asyncio.fixture
-async def active_transaction(db_session: AsyncSession) -> ParkingTransaction:
+async def mobil(db_session: AsyncSession) -> VehicleType:
+    vt = VehicleType(name="Mobil", code="MOBIL", base_tariff=5000, hourly_rate=3000)
+    db_session.add(vt)
+    await db_session.flush()
+    return vt
+
+
+@pytest_asyncio.fixture
+async def active_transaction(db_session: AsyncSession, mobil: VehicleType) -> ParkingTransaction:
     tx = await create_entry_transaction(
         db_session,
         barcode="T100",
         plate_number="B1234XYZ",
-        vehicle_type_id=None,
+        vehicle_type_id=mobil.id,
         payment_method="CASH",
     )
     return tx
@@ -53,11 +62,12 @@ async def active_member_transaction(db_session: AsyncSession) -> ParkingTransact
 
 
 @pytest_asyncio.fixture
-async def emoney_ticket_transaction(db_session: AsyncSession) -> ParkingTransaction:
+async def emoney_ticket_transaction(db_session: AsyncSession, mobil: VehicleType) -> ParkingTransaction:
     """E-money entries no longer exist; tickets enter as CASH and the card is presented at exit."""
     tx = await create_entry_transaction(
         db_session,
         barcode="EM100",
+        vehicle_type_id=mobil.id,
         payment_method="CASH",
     )
     return tx
@@ -93,6 +103,35 @@ class TestProcessCashPayment:
                 paid_amount=1,
             )
         assert active_transaction.status == "ACTIVE"
+
+    async def test_fee_changed_since_lookup(
+        self, db_session: AsyncSession, active_transaction: ParkingTransaction
+    ):
+        """A quote that no longer matches must not be charged silently."""
+        active_transaction.entry_time = datetime.now(UTC) - timedelta(hours=2)
+        await db_session.flush()
+        with pytest.raises(FeeChangedError) as exc:
+            await process_cash_payment(
+                db_session, gate_id="gate-out-1", gate_out_id=None, barcode="T100",
+                expected_fee=1,
+            )
+        fee = exc.value.fee
+        assert fee > 1
+        assert str(exc.value) == f"Tarif berubah: Rp {fee:,}".replace(",", ".")
+        assert active_transaction.status == "ACTIVE"
+        result = await process_cash_payment(
+            db_session, gate_id="gate-out-1", gate_out_id=None, barcode="T100",
+            expected_fee=fee,
+        )
+        assert result["fee"] == fee
+        assert result["receipt"]["fee"] == fee
+
+    async def test_missing_vehicle_type_refused(self, db_session: AsyncSession):
+        await create_entry_transaction(db_session, barcode="NOVT", payment_method="CASH")
+        with pytest.raises(ValueError, match="Pilih jenis kendaraan"):
+            await process_cash_payment(
+                db_session, gate_id="gate-out-1", gate_out_id=None, barcode="NOVT"
+            )
 
     async def test_transaction_not_found(self, db_session: AsyncSession):
         with pytest.raises(ValueError, match="No active transaction found"):
@@ -309,3 +348,50 @@ class TestProcessEmoneyResult:
         )
         assert result["transaction"].status == "COMPLETED"
         assert result["transaction"].payment_method == "CASH"
+
+
+class TestEmoneySuccessRequiresArm:
+    """SUCCESS may only close a ticket against a live arm at the armed amount."""
+
+    def _call(self, db, **kw):
+        args = {
+            "gate_id": "gate-out-1", "gate_out_id": None, "card_number": "EMONEY01",
+            "status": DeductStatus.SUCCESS, "deduct_amount": 5000, "balance_before": 50000,
+            "balance_after": 45000, "transaction_counter": 7, "raw_response_hex": "",
+        }
+        args.update(kw)
+        return process_emoney_result(db, **args)
+
+    @patch("api.app.services.payment._get_emoney_pending", new_callable=AsyncMock)
+    async def test_no_arm_rejected(self, mock_get, db_session, emoney_ticket_transaction):
+        mock_get.return_value = None
+        with pytest.raises(ValueError, match="Tidak ada pembayaran e-money aktif"):
+            await self._call(db_session, transaction_id=emoney_ticket_transaction.id)
+        assert emoney_ticket_transaction.status == "ACTIVE"
+
+    @patch("api.app.services.payment._get_emoney_pending", new_callable=AsyncMock)
+    async def test_arm_for_other_ticket_rejected(self, mock_get, db_session, emoney_ticket_transaction):
+        mock_get.return_value = {"transaction_id": 999999, "gate_out_id": None, "fee": 5000}
+        with pytest.raises(ValueError, match="Tidak ada pembayaran e-money aktif"):
+            await self._call(db_session, transaction_id=emoney_ticket_transaction.id)
+
+    @patch("api.app.services.payment._get_emoney_pending", new_callable=AsyncMock)
+    async def test_amount_mismatch_rejected(self, mock_get, db_session, emoney_ticket_transaction):
+        mock_get.return_value = {
+            "transaction_id": emoney_ticket_transaction.id, "gate_out_id": None, "fee": 5000,
+        }
+        with pytest.raises(ValueError, match="tidak sama dengan tarif"):
+            await self._call(db_session, deduct_amount=0)
+        assert emoney_ticket_transaction.status == "ACTIVE"
+
+    @patch("api.app.services.payment._get_emoney_pending", new_callable=AsyncMock)
+    async def test_bridge_debit_recorded_but_ticket_stays_open(
+        self, mock_get, db_session, emoney_ticket_transaction
+    ):
+        mock_get.return_value = None  # arm expired before an outbox replay
+        result = await self._call(
+            db_session, transaction_id=emoney_ticket_transaction.id, record_unarmed_debit=True
+        )
+        assert result["success"] is False
+        assert emoney_ticket_transaction.status == "ACTIVE"
+        assert await db_session.get(EmoneyTransaction, result["emoney_transaction_id"])

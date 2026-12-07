@@ -1,19 +1,20 @@
 """Tests for transaction service."""
 
-from datetime import UTC, datetime, time
+from datetime import UTC, datetime, time, timedelta
 
+import pytest
 import pytest_asyncio
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from api.app.models import ParkingTransaction, Shift, VehicleType
 from api.app.services.shift_utils import get_current_shift
-from api.app.services.tariff import DEFAULT_TARIFF_CONFIG
 from api.app.services.transaction import (
     calculate_transaction_fee,
     complete_exit_transaction,
     create_entry_transaction,
     find_active_transaction,
     get_vehicle_type_tariff_config,
+    void_transaction,
 )
 
 
@@ -144,7 +145,7 @@ class TestCalculateTransactionFee:
         fee = await calculate_transaction_fee(db_session, tx, exit_time=exit_time)
         assert fee == 2000  # Motor hourly rate
 
-    async def test_unknown_vehicle_type_defaults(self, db_session: AsyncSession):
+    async def test_missing_vehicle_type_refused(self, db_session: AsyncSession):
         now = datetime.now(UTC)
         tx = ParkingTransaction(
             barcode="B005",
@@ -155,10 +156,9 @@ class TestCalculateTransactionFee:
         db_session.add(tx)
         await db_session.flush()
 
-        exit_time = now.replace(hour=now.hour + 2)
-        fee = await calculate_transaction_fee(db_session, tx, exit_time=exit_time)
-        # Should use DEFAULT_TARIFF_CONFIG with MOBIL default
-        assert fee >= 0
+        # No silent car tariff: the operator must pick the vehicle type.
+        with pytest.raises(ValueError, match="Pilih jenis kendaraan"):
+            await calculate_transaction_fee(db_session, tx, exit_time=now + timedelta(hours=2))
 
 
 class TestGetCurrentShift:
@@ -214,12 +214,42 @@ class TestGetVehicleTypeTariffConfig:
         assert "MOTOR" in config.vehicle_types
         assert config.vehicle_types["MOTOR"].hourly_rate == 2000
 
-    async def test_none_returns_default(self, db_session: AsyncSession):
-        config, code = await get_vehicle_type_tariff_config(db_session, None)
-        assert config == DEFAULT_TARIFF_CONFIG
-        assert code is None
+    async def test_none_refused(self, db_session: AsyncSession):
+        with pytest.raises(ValueError, match="Pilih jenis kendaraan"):
+            await get_vehicle_type_tariff_config(db_session, None)
 
-    async def test_invalid_id_returns_default(self, db_session: AsyncSession):
-        config, code = await get_vehicle_type_tariff_config(db_session, 99999)
-        assert config == DEFAULT_TARIFF_CONFIG
-        assert code is None
+    async def test_invalid_id_refused(self, db_session: AsyncSession):
+        with pytest.raises(ValueError, match="Pilih jenis kendaraan"):
+            await get_vehicle_type_tariff_config(db_session, 99999)
+
+
+class TestBarcodeCollision:
+    async def test_retries_with_fresh_code(self, db_session: AsyncSession):
+        """Two lanes drawing the same free code: the second insert gets a new one."""
+        first = await create_entry_transaction(db_session, barcode="55555", payment_method="CASH")
+        second = await create_entry_transaction(db_session, barcode="55555", payment_method="CASH")
+        assert first.barcode == "55555"
+        assert second.id is not None
+        assert second.barcode != "55555"
+
+
+class TestVoidTransaction:
+    async def test_void_active(self, db_session: AsyncSession):
+        tx = await create_entry_transaction(db_session, barcode="V001", payment_method="CASH")
+        voided = await void_transaction(db_session, tx.id, "tiket tidak tercetak")
+        assert voided.status == "VOID"
+        assert voided.fee == 0
+        assert voided.exit_time is not None
+        assert "VOID: tiket tidak tercetak" in voided.notes
+
+    async def test_refuses_completed_and_pending(self, db_session: AsyncSession):
+        tx = await create_entry_transaction(db_session, barcode="V002", payment_method="CASH")
+        tx.payment_method = "PENDING"
+        await db_session.flush()
+        with pytest.raises(ValueError, match="e-money"):
+            await void_transaction(db_session, tx.id, "x" * 5)
+        tx.payment_method = "CASH"
+        tx.status = "COMPLETED"
+        await db_session.flush()
+        with pytest.raises(ValueError, match="ACTIVE"):
+            await void_transaction(db_session, tx.id, "x" * 5)

@@ -116,7 +116,7 @@ async def _gate_response(gate: Gate, db: AsyncSession) -> GateResponse:
 @router.get("", response_model=list[GateResponse])
 async def list_gates(
     direction: str | None = None,
-    db: AsyncSession = Depends(get_db),
+    db: AsyncSession = Depends(get_db, scope="function"),
     current_user: dict = Depends(require_auth),
 ) -> list[GateResponse]:
     """List all gates, optionally filtered by direction."""
@@ -135,7 +135,7 @@ async def list_gates(
 @router.post("", response_model=GateResponse, status_code=status.HTTP_201_CREATED)
 async def create_gate(
     data: GateCreate,
-    db: AsyncSession = Depends(get_db),
+    db: AsyncSession = Depends(get_db, scope="function"),
     current_user: dict = Depends(require_admin),
 ) -> GateResponse:
     """Create a new gate (entry or exit)."""
@@ -150,7 +150,7 @@ async def create_gate(
 @router.get("/by-code/{code}", response_model=GateResponse)
 async def get_gate_by_code(
     code: str,
-    db: AsyncSession = Depends(get_db),
+    db: AsyncSession = Depends(get_db, scope="function"),
     api_key: str = Depends(require_api_key),
 ) -> GateResponse:
     """Booth-authenticated gate lookup by code (machine-to-machine)."""
@@ -164,7 +164,7 @@ async def get_gate_by_code(
 @router.get("/{gate_id}", response_model=GateResponse)
 async def get_gate(
     gate_id: int,
-    db: AsyncSession = Depends(get_db),
+    db: AsyncSession = Depends(get_db, scope="function"),
     current_user: dict = Depends(require_admin),
 ) -> GateResponse:
     """Get gate by ID."""
@@ -178,7 +178,7 @@ async def get_gate(
 async def update_gate(
     gate_id: int,
     data: GateUpdate,
-    db: AsyncSession = Depends(get_db),
+    db: AsyncSession = Depends(get_db, scope="function"),
     current_user: dict = Depends(require_admin),
 ) -> GateResponse:
     """Update gate configuration."""
@@ -201,7 +201,7 @@ async def update_gate(
 async def update_gate_lane_config(
     gate_id: int,
     data: GateLaneConfigUpdate,
-    db: AsyncSession = Depends(get_db),
+    db: AsyncSession = Depends(get_db, scope="function"),
     current_user: dict = Depends(require_admin),
 ) -> GateResponse:
     """Update only the lane type and default vehicle type without touching other hardware config."""
@@ -227,7 +227,7 @@ async def update_gate_lane_config(
 @router.delete("/{gate_id}", response_model=SuccessResponse)
 async def delete_gate(
     gate_id: int,
-    db: AsyncSession = Depends(get_db),
+    db: AsyncSession = Depends(get_db, scope="function"),
     current_user: dict = Depends(require_admin),
 ) -> SuccessResponse:
     """Delete gate."""
@@ -247,7 +247,7 @@ async def open_gate(
     gate_id: int,
     req: GateControlRequest,
     request: Request,
-    db: AsyncSession = Depends(get_db),
+    db: AsyncSession = Depends(get_db, scope="function"),
     current_user: dict = Depends(require_operator),
 ) -> GateControlResponse:
     """Manually open a gate. Operator triggered; every open is audited."""
@@ -367,7 +367,7 @@ async def manual_open_gate(
     gate_id: int,
     req: ManualOpenRequest,
     request: Request,
-    db: AsyncSession = Depends(get_db),
+    db: AsyncSession = Depends(get_db, scope="function"),
     current_user: dict = Depends(require_auth),
 ) -> GateControlResponse:
     """Manual open authorised by a supervisor/admin password.
@@ -448,7 +448,7 @@ async def close_gate(
     gate_id: int,
     req: GateControlRequest,
     request: Request,
-    db: AsyncSession = Depends(get_db),
+    db: AsyncSession = Depends(get_db, scope="function"),
     current_user: dict = Depends(require_operator),
 ) -> GateControlResponse:
     """Manually close a gate (DUAL relay mode only)."""
@@ -486,7 +486,7 @@ async def close_gate(
 @router.post("/{gate_id}/enable-daemon")
 async def enable_gate_daemon(
     gate_id: int,
-    db: AsyncSession = Depends(get_db),
+    db: AsyncSession = Depends(get_db, scope="function"),
     current_user: dict = Depends(require_admin),
 ) -> dict:
     """Enable + start the gate-in daemon for this lane.
@@ -533,7 +533,7 @@ async def enable_gate_daemon(
 async def gate_daemon_logs(
     code: str,
     lines: int = 200,
-    db: AsyncSession = Depends(get_db),
+    db: AsyncSession = Depends(get_db, scope="function"),
     current_user: dict = Depends(require_auth),
 ) -> dict:
     """Live technician log for a lane's gate daemon (journalctl tail).
@@ -601,7 +601,7 @@ async def gate_daemon_logs(
 
 @router.get("/status/heartbeat")
 async def gates_heartbeat_status(
-    db: AsyncSession = Depends(get_db),
+    db: AsyncSession = Depends(get_db, scope="function"),
     current_user: dict = Depends(require_auth),
 ) -> dict:
     """Return liveness map for all active gates.

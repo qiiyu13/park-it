@@ -18,7 +18,7 @@ router = APIRouter(prefix="/settlements", tags=["settlements"])
 @router.get("", response_model=list[SettlementListItem])
 async def list_settlements(
     request: Request,
-    db=Depends(get_db),
+    db=Depends(get_db, scope="function"),
     _: dict = Depends(require_admin),
     skip: int = 0,
     limit: int = 50,
@@ -38,7 +38,7 @@ async def list_settlements(
 async def get_settlement(
     settlement_id: int,
     request: Request,
-    db=Depends(get_db),
+    db=Depends(get_db, scope="function"),
     _: dict = Depends(require_admin),
 ):
     """Get settlement detail."""
@@ -51,7 +51,7 @@ async def get_settlement(
 @router.post("/trigger", response_model=SettlementTriggerResponse)
 async def trigger_settlement(
     request: Request,
-    db=Depends(get_db),
+    db=Depends(get_db, scope="function"),
     _: dict = Depends(require_admin),
 ):
     """Queue settlement file generation in the background worker.

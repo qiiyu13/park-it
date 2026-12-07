@@ -2,7 +2,7 @@
 
 from datetime import date, datetime
 
-from sqlalchemy import BigInteger, Boolean, Date, DateTime, ForeignKey, Index, String
+from sqlalchemy import BigInteger, Boolean, Date, DateTime, ForeignKey, Index, String, text
 from sqlalchemy.orm import Mapped, mapped_column, relationship
 
 from api.app.models.base import Base, IntPKMixin, TimestampMixin
@@ -70,6 +70,13 @@ class WorkerSession(Base, IntPKMixin, TimestampMixin):
     __table_args__ = (
         Index("ix_worker_sessions_gate_date_status", "gate_id", "date", "status"),
         Index("ix_worker_sessions_worker_date", "worker_id", "date"),
+        # One open session per booth (migration a7c3e91f5b20).
+        Index(
+            "uq_worker_sessions_gate_open",
+            "gate_id",
+            unique=True,
+            postgresql_where=text("status IN ('ACTIVE', 'PENDING_HANDOVER')"),
+        ),
     )
 
     def __repr__(self) -> str:

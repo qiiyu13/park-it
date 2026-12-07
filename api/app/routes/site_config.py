@@ -17,7 +17,7 @@ router = APIRouter(prefix="/site-config", tags=["Site Config"])
 
 @router.get("", response_model=SiteConfigResponse)
 async def get_site_config(
-    db: AsyncSession = Depends(get_db),
+    db: AsyncSession = Depends(get_db, scope="function"),
 ) -> SiteConfigResponse:
     """Get site configuration (singleton)."""
     result = await db.execute(select(SiteConfig))
@@ -35,7 +35,7 @@ async def get_site_config(
 @router.put("", response_model=SiteConfigResponse)
 async def update_site_config(
     data: SiteConfigUpdate,
-    db: AsyncSession = Depends(get_db),
+    db: AsyncSession = Depends(get_db, scope="function"),
     current_user: dict = Depends(require_admin),
 ) -> SiteConfigResponse:
     """Update site configuration (create if not exists)."""

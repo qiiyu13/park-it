@@ -1,9 +1,11 @@
 """Worker session service — handover state machine and check-in logic."""
 
 from datetime import UTC, date, datetime
+from zoneinfo import ZoneInfo
 
 from fastapi import HTTPException, status
 from sqlalchemy import and_, func, select
+from sqlalchemy.exc import IntegrityError
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from api.app.models.gate import Gate
@@ -13,6 +15,7 @@ from api.app.models.shift_assignment import ShiftAssignment
 from api.app.models.user import User
 from api.app.models.worker_session import WorkerSession
 from api.app.services.shift_utils import get_current_shift
+from shared.config import get_settings
 from shared.logging import get_logger
 
 logger = get_logger("worker_session_service")
@@ -23,7 +26,21 @@ def _now() -> datetime:
 
 
 def _today() -> date:
-    return _now().date()
+    """Operational (facility-local) date: a 06:00 WIB check-in is today, not yesterday UTC."""
+    return _now().astimezone(ZoneInfo(get_settings().app_timezone)).date()
+
+
+_BOOTH_TAKEN = "Gate ini sudah ada petugas aktif — muat ulang halaman"
+
+
+async def _commit_new_session(db: AsyncSession) -> None:
+    """Commit a new ACTIVE session; a concurrent check-in at the same gate
+    loses on the uq_worker_sessions_gate_open index and gets a 409."""
+    try:
+        await db.commit()
+    except IntegrityError as exc:
+        await db.rollback()
+        raise HTTPException(status_code=status.HTTP_409_CONFLICT, detail=_BOOTH_TAKEN) from exc
 
 
 async def _get_worker(db: AsyncSession, worker_id: int) -> User:
@@ -43,8 +60,11 @@ async def _get_active_session(db: AsyncSession, gate_id: int) -> WorkerSession |
                 WorkerSession.status.in_(["ACTIVE", "PENDING_HANDOVER"]),
             )
         )
+        # Pre-index data may hold two open sessions; take the newest instead
+        # of 500-ing the booth with MultipleResultsFound.
+        .order_by(WorkerSession.started_at.desc(), WorkerSession.id.desc())
     )
-    return result.scalar_one_or_none()
+    return result.scalars().first()
 
 
 async def get_active_session(db: AsyncSession, gate_id: int) -> WorkerSession | None:
@@ -119,7 +139,7 @@ async def check_in(
             gate_id=gate_id,
         )
     db.add(session)
-    await db.commit()
+    await _commit_new_session(db)
     await db.refresh(session)
     logger.info("worker_checked_in", session_id=session.id, worker_id=worker_id, gate_id=gate_id)
     return session
@@ -272,9 +292,11 @@ async def confirm_incoming(
 
     now = _now()
 
-    # Close outgoing session
+    # Close outgoing session (flushed first: the open-session index allows
+    # only one ACTIVE/PENDING row per gate).
     pending.ended_at = now
     pending.status = "COMPLETED"
+    await db.flush()
 
     # Determine new shift
     active_shift = await get_current_shift(db)
@@ -293,7 +315,7 @@ async def confirm_incoming(
         previous_session_id=pending.id,
     )
     db.add(new_session)
-    await db.commit()
+    await _commit_new_session(db)
     await db.refresh(new_session)
     logger.info(
         "incoming_confirmed",

@@ -101,7 +101,7 @@ async def _vehicle_type(db: AsyncSession, data: LostTicketQuoteRequest) -> int |
 @router.post("/quote")
 async def quote(
     data: LostTicketQuoteRequest,
-    db: AsyncSession = Depends(get_db),
+    db: AsyncSession = Depends(get_db, scope="function"),
     user: dict = Depends(require_operator),
 ) -> dict:
     """TARIF and TARIF + DENDA for the form, without saving anything."""
@@ -112,7 +112,12 @@ async def quote(
         vehicle_type_id=await _vehicle_type(db, data),
         is_lost_ticket=True,
     )
-    tariff, penalty = await calculate_transaction_fee_parts(db, probe)
+    try:
+        tariff, penalty = await calculate_transaction_fee_parts(db, probe)
+        total: int | None = tariff + penalty
+    except ValueError:
+        # No vehicle type yet (mixed lane): the form shows "—" until one is picked.
+        tariff = penalty = total = None
     return {
         "matched": match is not None,
         "transaction_id": match.id if match else None,
@@ -121,7 +126,7 @@ async def quote(
         "default_entry_time": (await default_entry_time(db)).isoformat(),
         "tariff": tariff,
         "penalty": penalty,
-        "total": tariff + penalty,
+        "total": total,
     }
 
 
@@ -129,7 +134,7 @@ async def quote(
 async def create(
     request: Request,
     data: LostTicketCreateRequest,
-    db: AsyncSession = Depends(get_db),
+    db: AsyncSession = Depends(get_db, scope="function"),
     user: dict = Depends(require_operator),
 ) -> dict:
     """Record the lost ticket and return the transaction ready for payment.

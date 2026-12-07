@@ -48,58 +48,62 @@ def _local_bounds(date_from: date, date_to: date) -> tuple[datetime, datetime]:
 async def get_summary_report(
     date_from: date = Query(...),
     date_to: date = Query(...),
-    db: AsyncSession = Depends(get_db),
+    db: AsyncSession = Depends(get_db, scope="function"),
     current_user: dict = Depends(require_admin),
 ) -> SummaryReport:
     """Get parking summary report for date range (both dates inclusive)."""
     start, end = _local_bounds(date_from, date_to)
 
-    # Single query with conditional aggregation
-    stmt = select(
-        func.count(ParkingTransaction.id).label("total"),
-        func.sum(ParkingTransaction.fee).label("total_revenue"),
-        func.sum(case(
-            (ParkingTransaction.payment_method == "CASH", ParkingTransaction.fee),
-            else_=0,
-        )).label("cash_revenue"),
-        func.sum(case(
-            (ParkingTransaction.payment_method == "EMONEY", ParkingTransaction.fee),
-            else_=0,
-        )).label("emoney_revenue"),
-        func.sum(case(
-            (ParkingTransaction.payment_method == "RFID_MEMBER", ParkingTransaction.fee),
-            else_=0,
-        )).label("rfid_revenue"),
-        func.sum(case(
-            (ParkingTransaction.status == "ACTIVE", 1),
-            else_=0,
-        )).label("active_count"),
-        func.sum(case(
-            (ParkingTransaction.status == "COMPLETED", 1),
-            else_=0,
-        )).label("completed_count"),
-    ).where(
-        ParkingTransaction.entry_time >= start,
-        ParkingTransaction.entry_time < end,
-    )
+    # Revenue belongs to the day it was paid (exit), like the shift/daily
+    # reports; vehicle counts belong to the day they entered.
+    def _method_sum(method: str):
+        return func.coalesce(
+            func.sum(case((ParkingTransaction.payment_method == method, ParkingTransaction.fee), else_=0)),
+            0,
+        )
 
-    result = await db.execute(stmt)
-    row = result.one()
+    paid = (
+        await db.execute(
+            select(
+                func.count(ParkingTransaction.id).label("completed"),
+                func.coalesce(func.sum(ParkingTransaction.fee), 0).label("revenue"),
+                _method_sum("CASH").label("cash"),
+                _method_sum("EMONEY").label("emoney"),
+                _method_sum("RFID_MEMBER").label("rfid"),
+            ).where(
+                ParkingTransaction.status == "COMPLETED",
+                ParkingTransaction.exit_time >= start,
+                ParkingTransaction.exit_time < end,
+            )
+        )
+    ).one()
+    entered = (
+        await db.execute(
+            select(
+                func.count(ParkingTransaction.id).label("total"),
+                func.count(ParkingTransaction.id)
+                .filter(ParkingTransaction.status == "ACTIVE")
+                .label("active"),
+            ).where(
+                ParkingTransaction.entry_time >= start,
+                ParkingTransaction.entry_time < end,
+            )
+        )
+    ).one()
 
-    total_transactions = row.total or 0
-    total_revenue = row.total_revenue or 0
-    avg_fee = total_revenue / total_transactions if total_transactions > 0 else 0
+    total_revenue = int(paid.revenue)
+    avg_fee = total_revenue / paid.completed if paid.completed else 0
 
     return SummaryReport(
-        total_transactions=total_transactions,
+        total_transactions=entered.total,
         total_revenue=total_revenue,
-        cash_revenue=row.cash_revenue or 0,
-        emoney_revenue=row.emoney_revenue or 0,
-        rfid_revenue=row.rfid_revenue or 0,
-        total_vehicles=total_transactions,
+        cash_revenue=int(paid.cash),
+        emoney_revenue=int(paid.emoney),
+        rfid_revenue=int(paid.rfid),
+        total_vehicles=entered.total,
         average_fee=round(avg_fee, 2),
-        active_transactions=row.active_count or 0,
-        completed_transactions=row.completed_count or 0,
+        active_transactions=entered.active,
+        completed_transactions=paid.completed,
     )
 
 
@@ -107,7 +111,7 @@ async def get_summary_report(
 async def get_emoney_report(
     date_from: date = Query(...),
     date_to: date = Query(...),
-    db: AsyncSession = Depends(get_db),
+    db: AsyncSession = Depends(get_db, scope="function"),
     current_user: dict = Depends(require_admin),
 ) -> EmoneyReport:
     """Get e-money report for date range (both dates inclusive)."""
@@ -185,7 +189,7 @@ async def get_shift_report(
     date_from: date = Query(...),
     date_to: date = Query(...),
     shift_id: int | None = Query(None),
-    db: AsyncSession = Depends(get_db),
+    db: AsyncSession = Depends(get_db, scope="function"),
     current_user: dict = Depends(require_admin),
 ) -> ShiftReport:
     """Get parking shift report for date range (both dates inclusive)."""
@@ -280,7 +284,7 @@ async def get_exit_gate_report(
     date_from: date = Query(...),
     date_to: date = Query(...),
     gate_out_id: int | None = Query(None),
-    db: AsyncSession = Depends(get_db),
+    db: AsyncSession = Depends(get_db, scope="function"),
     current_user: dict = Depends(require_admin),
 ) -> dict:
     """Paid tickets per exit booth (Compass "Laporan Penerimaan Uang Parkir").
@@ -346,7 +350,7 @@ async def get_exit_gate_report(
 async def get_lost_ticket_report(
     date_from: date = Query(...),
     date_to: date = Query(...),
-    db: AsyncSession = Depends(get_db),
+    db: AsyncSession = Depends(get_db, scope="function"),
     current_user: dict = Depends(require_admin),
 ) -> dict:
     """Lost-ticket records with the driver's identity, by local report day."""
@@ -399,7 +403,7 @@ async def get_lost_ticket_report(
 @router.get("/summary/daily", response_model=SummaryReport)
 async def get_daily_report(
     report_date: date = Query(..., alias="date"),
-    db: AsyncSession = Depends(get_db),
+    db: AsyncSession = Depends(get_db, scope="function"),
     current_user: dict = Depends(require_admin),
 ) -> SummaryReport:
     """Get summary report for a single day."""
@@ -415,7 +419,7 @@ async def get_daily_report(
 async def get_weekly_report(
     year: int = Query(...),
     week: int = Query(..., ge=1, le=53),
-    db: AsyncSession = Depends(get_db),
+    db: AsyncSession = Depends(get_db, scope="function"),
     current_user: dict = Depends(require_admin),
 ) -> SummaryReport:
     """Get summary report for an ISO week (Monday-Sunday)."""
@@ -436,7 +440,7 @@ async def get_weekly_report(
 async def get_monthly_report(
     year: int = Query(...),
     month: int = Query(..., ge=1, le=12),
-    db: AsyncSession = Depends(get_db),
+    db: AsyncSession = Depends(get_db, scope="function"),
     current_user: dict = Depends(require_admin),
 ) -> SummaryReport:
     """Get summary report for a specific month."""
@@ -458,7 +462,7 @@ async def export_summary(
     format: str = Query(..., pattern="^(csv|xlsx|pdf)$"),
     date_from: date = Query(...),
     date_to: date = Query(...),
-    db: AsyncSession = Depends(get_db),
+    db: AsyncSession = Depends(get_db, scope="function"),
     current_user: dict = Depends(require_admin),
 ):
     """Export summary report in specified format."""
@@ -515,7 +519,7 @@ def _xlsx(content: bytes, filename: str) -> Response:
 async def get_revenue_daily(
     month: str = Query(..., pattern=r"^\d{4}-\d{2}$"),
     gate_out_id: int | None = Query(None),
-    db: AsyncSession = Depends(get_db),
+    db: AsyncSession = Depends(get_db, scope="function"),
     current_user: dict = Depends(require_admin),
 ) -> dict:
     """Units and takings per day x shift x vehicle type for each exit booth."""
@@ -529,7 +533,7 @@ async def get_revenue_daily(
 async def export_revenue_daily(
     month: str = Query(..., pattern=r"^\d{4}-\d{2}$"),
     gate_out_id: int | None = Query(None),
-    db: AsyncSession = Depends(get_db),
+    db: AsyncSession = Depends(get_db, scope="function"),
     current_user: dict = Depends(require_admin),
 ) -> Response:
     report = await get_revenue_daily(month, gate_out_id, db, current_user)
@@ -540,7 +544,7 @@ async def export_revenue_daily(
 @router.get("/revenue/yearly")
 async def get_revenue_yearly(
     year: int = Query(..., ge=2000, le=2100),
-    db: AsyncSession = Depends(get_db),
+    db: AsyncSession = Depends(get_db, scope="function"),
     current_user: dict = Depends(require_admin),
 ) -> dict:
     """Months x exit booths with parking tax and visits per vehicle type."""
@@ -550,7 +554,7 @@ async def get_revenue_yearly(
 @router.get("/revenue/yearly/export")
 async def export_revenue_yearly(
     year: int = Query(..., ge=2000, le=2100),
-    db: AsyncSession = Depends(get_db),
+    db: AsyncSession = Depends(get_db, scope="function"),
     current_user: dict = Depends(require_admin),
 ) -> Response:
     report = await revenue_report.yearly_report(db, year)
@@ -566,7 +570,7 @@ async def get_access_log(
     kind: str = Query("all", pattern="^(all|guest|member)$"),
     skip: int = Query(0, ge=0),
     limit: int = Query(50, ge=1, le=500),
-    db: AsyncSession = Depends(get_db),
+    db: AsyncSession = Depends(get_db, scope="function"),
     current_user: dict = Depends(require_admin),
 ) -> dict:
     """Every pass through a gate (Compass Log Akses Pintu / Log Tamu / Log Member / Foto)."""
@@ -582,7 +586,7 @@ async def export_access_log(
     date_to: date = Query(...),
     gate_id: int | None = Query(None),
     kind: str = Query("all", pattern="^(all|guest|member)$"),
-    db: AsyncSession = Depends(get_db),
+    db: AsyncSession = Depends(get_db, scope="function"),
     current_user: dict = Depends(require_admin),
 ) -> Response:
     start, end = _local_bounds(date_from, date_to)
@@ -599,7 +603,7 @@ async def export_access_log(
 async def get_gate_activity(
     date_from: date = Query(...),
     date_to: date = Query(...),
-    db: AsyncSession = Depends(get_db),
+    db: AsyncSession = Depends(get_db, scope="function"),
     current_user: dict = Depends(require_admin),
 ) -> dict:
     """Vehicles per gate, guest vs member (Compass Laporan Aktivitas Akses Pintu)."""

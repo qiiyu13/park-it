@@ -28,7 +28,7 @@ POS_ALERT_TYPES = (HELP_REQUEST, "PRINT_FAILED", "HARDWARE_FAILURE", "TIMEOUT")
 
 @router.get("/help")
 async def list_open_help_calls(
-    db: AsyncSession = Depends(get_db),
+    db: AsyncSession = Depends(get_db, scope="function"),
     current_user: dict = Depends(require_auth),
 ) -> list[dict]:
     """Unhandled help calls and lane faults, oldest first."""
@@ -57,7 +57,7 @@ async def list_open_help_calls(
 @router.post("/{alert_id}/resolve")
 async def resolve_help_call(
     alert_id: int,
-    db: AsyncSession = Depends(get_db),
+    db: AsyncSession = Depends(get_db, scope="function"),
     current_user: dict = Depends(require_auth),
 ) -> dict:
     """Mark a help call handled; it disappears from every POS on the next poll."""

@@ -209,3 +209,75 @@ class TestServerAndBoothTraffic:
             for _ in range(5):
                 resp = client.post("/api/pos/pending-print", headers={"X-Real-IP": "192.168.1.81"})
                 assert resp.status_code == 200
+
+
+class TestIdentityBuckets:
+    """Logged-in POS / booth bridge get their own generous bucket, not the IP's."""
+
+    @pytest.fixture
+    def app(self, rate_limit_app):
+        @rate_limit_app.post("/api/payments/cash")
+        async def cash():
+            return {}
+
+        return rate_limit_app
+
+    def test_session_cookie_uses_user_bucket(self, app):
+        from api.app.utils.jwt import create_access_token
+
+        mock_client = _full_redis(0)
+        with patch("api.app.middleware.rate_limit.redis_client", mock_client):
+            client = TestClient(app)
+            client.cookies.set("access_token", create_access_token({"sub": "7"}))
+            resp = client.post("/api/payments/cash")
+        assert resp.headers["X-RateLimit-Limit"] == "600"
+        assert mock_client.client.zadd.call_args[0][0] == "rate_limit:user:7:testclient"
+
+    def test_forged_cookie_falls_back_to_ip(self, app):
+        with patch("api.app.middleware.rate_limit.redis_client", _full_redis(0)):
+            client = TestClient(app)
+            client.cookies.set("access_token", "not-a-jwt")
+            resp = client.post("/api/payments/cash")
+        assert resp.headers["X-RateLimit-Limit"] == "5"
+
+    def test_loopback_exemption_kept_for_logged_in(self, app):
+        from api.app.utils.jwt import create_access_token
+
+        with patch("api.app.middleware.rate_limit.redis_client", _full_redis(9999)):
+            client = TestClient(app)
+            client.cookies.set("access_token", create_access_token({"sub": "7"}))
+            resp = client.get("/other", headers={"X-Real-IP": "127.0.0.1"})
+        assert resp.status_code == 200
+        assert "X-RateLimit-Limit" not in resp.headers
+
+    def test_login_stays_ip_limited_even_when_logged_in(self):
+        from api.app.utils.jwt import create_access_token
+
+        app = FastAPI()
+        app.add_middleware(RateLimitMiddleware, limits={"/api/auth/login": (2, 60)})
+
+        @app.post("/api/auth/login")
+        async def login():
+            return {}
+
+        with patch("api.app.middleware.rate_limit.redis_client", _full_redis(0)):
+            client = TestClient(app)
+            client.cookies.set("access_token", create_access_token({"sub": "7"}))
+            resp = client.post("/api/auth/login")
+        assert resp.headers["X-RateLimit-Limit"] == "2"
+
+    def test_api_key_uses_per_booth_bucket(self, app, monkeypatch):
+        from shared.config import get_settings
+
+        monkeypatch.setattr(get_settings(), "internal_api_key", "booth-key")
+        mock_client = _full_redis(0)
+        with patch("api.app.middleware.rate_limit.redis_client", mock_client):
+            client = TestClient(app)
+            resp = client.post(
+                "/api/payments/cash",
+                headers={"X-API-Key": "booth-key", "X-Real-IP": "10.0.0.9"},
+            )
+            wrong = client.post("/api/payments/cash", headers={"X-API-Key": "nope"})
+        assert resp.headers["X-RateLimit-Limit"] == "600"
+        assert mock_client.client.zadd.call_args_list[0][0][0] == "rate_limit:apikey:10.0.0.9"
+        assert wrong.headers["X-RateLimit-Limit"] == "5"

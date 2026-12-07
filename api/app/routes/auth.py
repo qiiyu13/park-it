@@ -32,7 +32,7 @@ async def login(
     login_data: LoginRequest,
     request: Request,
     response: Response,
-    db: AsyncSession = Depends(get_db),
+    db: AsyncSession = Depends(get_db, scope="function"),
 ) -> SuccessResponse:
     """Authenticate user and set httpOnly JWT cookies."""
     client_ip = request.client.host if request.client else None
@@ -92,7 +92,7 @@ async def logout(request: Request, response: Response) -> SuccessResponse:
 async def refresh(
     request: Request,
     response: Response,
-    db: AsyncSession = Depends(get_db),
+    db: AsyncSession = Depends(get_db, scope="function"),
 ) -> SuccessResponse:
     """Refresh access token using refresh token."""
     refresh_token = request.cookies.get(REFRESH_COOKIE_NAME)
@@ -117,7 +117,7 @@ async def refresh(
 @router.get("/me", response_model=UserResponse)
 async def me(
     request: Request,
-    db: AsyncSession = Depends(get_db),
+    db: AsyncSession = Depends(get_db, scope="function"),
 ) -> UserResponse:
     """Get current authenticated user."""
     from fastapi import HTTPException
