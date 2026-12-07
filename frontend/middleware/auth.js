@@ -51,7 +51,12 @@ export default defineNuxtRouteMiddleware(async (to) => {
     try {
       await authStore.fetchUser()
     } catch {
-      // Not authenticated
+      // Expired access token on a hard reload: the server cannot refresh it
+      // (see useApi). Middleware runs again in the browser on hydration,
+      // which refreshes and retries; decide about /login there.
+      if (import.meta.server && useRequestHeaders(['cookie']).cookie?.includes('refresh_token=')) {
+        return
+      }
     }
   }
 

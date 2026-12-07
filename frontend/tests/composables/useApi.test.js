@@ -117,4 +117,30 @@ describe('useApi', () => {
 
     expect(result).toEqual({ message: 'success', data: { id: 1 } })
   })
+
+  it('refreshes once for concurrent 401s, including /api/auth/me, then retries', async () => {
+    const json = (status, body) => ({
+      ok: status < 400,
+      status,
+      headers: new Map([['content-type', 'application/json']]),
+      json: async () => body,
+    })
+    let refreshed = false
+    fetchMock.mockImplementation(async (url) => {
+      if (url.endsWith('/api/auth/refresh')) {
+        await new Promise((r) => setTimeout(r, 10))
+        refreshed = true
+        return json(200, {})
+      }
+      return refreshed ? json(200, { id: 1 }) : json(401, { detail: 'expired' })
+    })
+
+    const { useApi } = await import('../../composables/useApi.js')
+    const { fetchApi } = useApi()
+    const results = await Promise.all([fetchApi('/api/auth/me'), fetchApi('/api/gates')])
+
+    expect(results).toEqual([{ id: 1 }, { id: 1 }])
+    const refreshCalls = fetchMock.mock.calls.filter(([u]) => u.endsWith('/api/auth/refresh'))
+    expect(refreshCalls).toHaveLength(1)
+  })
 })

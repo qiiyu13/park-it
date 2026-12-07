@@ -5,6 +5,11 @@
  * Handles httpOnly cookie auth, JSON parsing, and common error patterns.
  */
 
+// One refresh at a time: the server revokes a refresh token on use, so two
+// concurrent 401s each calling /refresh would log the second one out.
+// Browser only (see the 401 branch below), so never shared between users.
+let refreshInFlight = null
+
 export const useApi = () => {
   const config = useRuntimeConfig()
   // In the browser an empty base means "same origin" (nginx proxies /api).
@@ -53,25 +58,25 @@ export const useApi = () => {
 
     let response = await fetch(url, merged)
 
-    // Access token lifetime is short (30 min by default). Without this, every
-    // admin form suddenly failed with "Invalid authentication credentials"
-    // mid-shift. Refresh once and replay the request.
+    // Access token expires (8 h); the refresh cookie lasts 7 days. Refresh
+    // once and replay, including /api/auth/me, so a POS reload next morning
+    // stays logged in. Never on the server: the rotated refresh cookie would
+    // die in Node while the browser's old one is already revoked.
     if (
+      !import.meta.server &&
       response.status === 401 &&
       !options._retried &&
-      !path.startsWith('/api/auth/')
+      !/^\/api\/auth\/(login|refresh|logout)\b/.test(path)
     ) {
-      try {
-        const refreshed = await fetch(`${baseURL}/api/auth/refresh`, {
-          method: 'POST',
-          credentials: 'include',
-        })
-        if (refreshed.ok) {
-          merged._retried = true
-          response = await fetch(url, merged)
-        }
-      } catch {
-        // fall through to the normal error path
+      refreshInFlight ??= fetch(`${baseURL}/api/auth/refresh`, {
+        method: 'POST',
+        credentials: 'include',
+      })
+        .then((r) => r.ok, () => false)
+        .finally(() => { refreshInFlight = null })
+      if (await refreshInFlight) {
+        merged._retried = true
+        response = await fetch(url, merged)
       }
     }
 
