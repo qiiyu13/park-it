@@ -87,6 +87,65 @@ class TestTicketButton:
         assert command.gate_id == gate.code
         assert command.barcode == tx.barcode
 
+    async def test_publish_failure_is_retried_once(self, db_session: AsyncSession, monkeypatch):
+        gate = await _gate(db_session)
+        publish = AsyncMock(side_effect=[ConnectionError("redis blip"), "1-0"])
+        monkeypatch.setattr("api.app.services.gate_command.publish_command", publish)
+
+        await EventConsumer()._handle_ticket_button_pressed({"gate_id": gate.code})
+
+        assert publish.await_count == 2
+
+    async def test_stale_press_creates_no_transaction(self, db_session: AsyncSession, monkeypatch):
+        gate = await _gate(db_session)
+        publish = AsyncMock()
+        monkeypatch.setattr("api.app.services.gate_command.publish_command", publish)
+        old = (datetime.now(ZoneInfo("UTC")) - timedelta(seconds=120)).isoformat()
+
+        await EventConsumer()._handle_ticket_button_pressed(
+            {"gate_id": gate.code, "timestamp": old}
+        )
+
+        rows = (
+            await db_session.execute(
+                select(ParkingTransaction).where(ParkingTransaction.gate_in_id == gate.id)
+            )
+        ).all()
+        assert rows == []
+        publish.assert_not_awaited()
+
+
+class TestOperatorAlerts:
+    @pytest.mark.parametrize(
+        ("event_type", "alert_type"),
+        [
+            ("print_failed_alert", "PRINT_FAILED"),
+            ("gate_open_failed", "HARDWARE_FAILURE"),
+            ("processing_timeout", "TIMEOUT"),
+        ],
+    )
+    async def test_failure_event_creates_alert(
+        self, db_session: AsyncSession, event_type: str, alert_type: str
+    ):
+        import json
+
+        from api.app.models import OperatorAlert
+
+        gate = await _gate(db_session)
+        await EventConsumer()._handle_message(
+            f"parking.events.{gate.code}",
+            json.dumps({"event_type": event_type, "gate_id": gate.code}),
+        )
+
+        alert = (
+            await db_session.execute(
+                select(OperatorAlert).where(OperatorAlert.gate_id == gate.id)
+            )
+        ).scalar_one()
+        assert alert.alert_type == alert_type
+        assert alert.gate_type == "in"
+        assert alert.is_resolved is False
+
 
 class TestRfidEntry:
     async def _member(

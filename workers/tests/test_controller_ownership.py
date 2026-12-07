@@ -84,3 +84,28 @@ async def test_watcher_alerts_when_controller_down_twice(monkeypatch):
     assert second["controller_down"] == 1
     assert alert.call_args.kwargs["key"] == "controller_down:GIN-03"
     assert "Matikan lalu nyalakan" in alert.call_args.kwargs["message"]
+
+
+async def test_watcher_ignores_exit_lanes_without_daemon(monkeypatch):
+    fake = _FakeRedis({})  # nobody beats
+    import shared.redis as shared_redis
+
+    monkeypatch.setattr(shared_redis, "redis_client", MagicMock(connect=AsyncMock(), client=fake))
+    rows = MagicMock(all=lambda: [("GIN-01", "Gate 1", "IN"), ("GOUT-01", "Exit 1", "OUT")])
+
+    @asynccontextmanager
+    async def session():
+        yield MagicMock(execute=AsyncMock(return_value=rows))
+
+    import api.database
+
+    monkeypatch.setattr(api.database, "AsyncSessionLocal", session)
+    alert = AsyncMock(return_value=True)
+    import workers.background.alerting as alerting
+
+    monkeypatch.setattr(alerting, "enqueue_alert", alert)
+
+    await heartbeat_watcher.check_gate_heartbeats({})
+    result = await heartbeat_watcher.check_gate_heartbeats({})
+    assert result["offline"] == 1
+    assert [c.kwargs["key"] for c in alert.call_args_list] == ["gate_down:GIN-01"]

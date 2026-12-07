@@ -68,3 +68,64 @@ async def test_event_consumer_subscribes_to_redis():
         assert mock_pubsub.closed is True
 
 
+class _StreamRedis:
+    def __init__(self) -> None:
+        self.keys: set[str] = set()
+        self.acked: list[str] = []
+
+    async def set(self, key, value, nx=False, ex=None):
+        if nx and key in self.keys:
+            return None
+        self.keys.add(key)
+        return True
+
+    async def xack(self, stream, group, msg_id):
+        self.acked.append(msg_id)
+        return 1
+
+
+def _ticket_entry() -> dict:
+    import json
+    from datetime import UTC, datetime
+
+    return {
+        "event": json.dumps({
+            "event_type": "ticket_button_pressed",
+            "gate_id": "GIN01",
+            "timestamp": datetime.now(UTC).isoformat(),
+        })
+    }
+
+
+@pytest.mark.asyncio
+async def test_eventlog_ticket_handled_once_and_acked():
+    fake = _StreamRedis()
+    mock_rc = MagicMock(client=fake)
+    with patch("api.app.services.event_consumer.redis_client", mock_rc):
+        consumer = EventConsumer()
+        consumer._handle_ticket_button_pressed = AsyncMock()
+        stream = "parking.eventlog.GIN01"
+        await consumer._handle_eventlog_entry(stream, "5-0", _ticket_entry())
+        await consumer._handle_eventlog_entry(stream, "5-0", _ticket_entry())  # redelivery
+
+    consumer._handle_ticket_button_pressed.assert_awaited_once()
+    assert consumer._handle_ticket_button_pressed.await_args.args[0]["_event_id"] == "5-0"
+    assert fake.acked == ["5-0", "5-0"]
+
+
+@pytest.mark.asyncio
+async def test_pubsub_ticket_left_to_stream_when_logged():
+    import json
+
+    consumer = EventConsumer()
+    consumer._handle_ticket_button_pressed = AsyncMock()
+    logged = {"event_type": "ticket_button_pressed", "gate_id": "GIN01", "_event_id": "5-0"}
+    await consumer._handle_message("parking.events.GIN01", json.dumps(logged))
+    consumer._handle_ticket_button_pressed.assert_not_awaited()
+
+    # Daemon XADD failed (no _event_id): Pub/Sub is the only copy.
+    del logged["_event_id"]
+    await consumer._handle_message("parking.events.GIN01", json.dumps(logged))
+    consumer._handle_ticket_button_pressed.assert_awaited_once()
+
+

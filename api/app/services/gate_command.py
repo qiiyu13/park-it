@@ -35,7 +35,10 @@ async def publish_command(command: RedisCommand) -> str:
         elif value is not None:
             fields[key] = str(value)
 
-    message_id = await redis_client.xadd(stream, fields)
+    # Bounded: a gate whose daemon is down must not grow its stream forever.
+    message_id = await redis_client.client.xadd(
+        stream, fields, maxlen=1000, approximate=True  # type: ignore[arg-type]
+    )
 
     logger.info(
         "command_published",

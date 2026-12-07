@@ -1,16 +1,57 @@
-"""Redis Pub/Sub event consumer for server-side event processing.
+"""Redis event consumer for server-side event processing.
 
 Subscribes to parking.events.* and handles business logic for incoming gate events.
+ticket_button_pressed is read from the daemons' parking.eventlog.{gate} streams
+via a consumer group instead, so a press during a restart of this service is
+processed when it comes back (Pub/Sub would drop it).
 """
 
 import asyncio
 import contextlib
 import json
+import time
+from datetime import UTC, datetime
 
 from shared.logging import get_logger
 from shared.redis import redis_client
 
 logger = get_logger("event_consumer")
+
+EVENTLOG_PATTERN = "parking.eventlog.*"
+EVENTLOG_GROUP = "event-consumer"
+# Stable name: after a crash our own un-ACKed entries are re-read from the PEL.
+EVENTLOG_CONSUMER = "event-consumer-1"
+# The daemon gives up on PROCESSING after gate_open_timeout_s * 3 (30s by
+# default). A press older than this is for a car that has been re-armed or
+# left; creating a transaction + opening now would let the wrong car in.
+TICKET_EVENT_MAX_AGE_S = 20.0
+
+# Daemon/worker failure events -> OperatorAlert rows (alert_type <= 30 chars).
+ALERT_EVENTS: dict[str, tuple[str, str]] = {
+    "print_failed_alert": (
+        "PRINT_FAILED",
+        "Tiket gagal dicetak. Catat nomor tiket dan bantu pengendara.",
+    ),
+    "gate_open_failed": (
+        "HARDWARE_FAILURE",
+        "Palang gagal dibuka: controller tidak merespon. Buka manual.",
+    ),
+    "processing_timeout": (
+        "TIMEOUT",
+        "Tiket tidak diproses tepat waktu, lane di-reset. Cek pengendara.",
+    ),
+}
+
+
+def _event_age_s(payload: dict) -> float | None:
+    """Seconds since the daemon emitted the event (None if unknown)."""
+    try:
+        emitted = datetime.fromisoformat(payload["timestamp"])
+    except (KeyError, TypeError, ValueError):
+        return None
+    if emitted.tzinfo is None:
+        emitted = emitted.replace(tzinfo=UTC)
+    return (datetime.now(UTC) - emitted).total_seconds()
 
 
 class EventConsumer:
@@ -20,6 +61,7 @@ class EventConsumer:
         self._running = False
         self._task: asyncio.Task | None = None
         self._beat_task: asyncio.Task | None = None
+        self._stream_task: asyncio.Task | None = None
         # Last time psubscribe succeeded — the heartbeat only beats while
         # the subscribe loop is genuinely healthy, so parking-doctor's
         # "Event consumer alive" check catches a silently dead loop, not
@@ -33,12 +75,13 @@ class EventConsumer:
         self._running = True
         self._task = asyncio.create_task(self._listen())
         self._beat_task = asyncio.create_task(self._heartbeat())
+        self._stream_task = asyncio.create_task(self._consume_eventlog())
         logger.info("event_consumer_started")
 
     async def stop(self) -> None:
         """Stop the Redis pub/sub listener."""
         self._running = False
-        for task in (self._task, self._beat_task):
+        for task in (self._task, self._beat_task, self._stream_task):
             if task:
                 task.cancel()
                 with contextlib.suppress(asyncio.CancelledError):
@@ -129,6 +172,74 @@ class EventConsumer:
                         await pubsub.punsubscribe("parking.events.*")
                         await pubsub.close()
 
+    async def _consume_eventlog(self) -> None:
+        """Read ticket_button_pressed from the per-gate event-log streams.
+
+        Streams are found by SCAN (re-run every 30s for new gates). Groups are
+        created at id 0: the replayed history is harmless because stale
+        presses are dropped by age, and it closes the gap between a new
+        gate's first event and its group being created.
+        """
+        streams: dict[str, str] = {}
+        last_scan = 0.0
+        delay = 1.0
+        while self._running:
+            try:
+                await redis_client.connect()
+                r = redis_client.client
+                if time.monotonic() - last_scan > 30.0:
+                    async for key in r.scan_iter(match=EVENTLOG_PATTERN, count=100):
+                        if key in streams:
+                            continue
+                        try:
+                            await r.xgroup_create(key, EVENTLOG_GROUP, id="0")
+                        except Exception as e:
+                            if "BUSYGROUP" not in str(e):
+                                raise
+                        streams[key] = "0"  # own PEL first, then new entries
+                    last_scan = time.monotonic()
+                if not streams:
+                    await asyncio.sleep(5)
+                    continue
+                resp = await r.xreadgroup(
+                    EVENTLOG_GROUP, EVENTLOG_CONSUMER, streams, count=100, block=5000
+                )
+                delay = 1.0
+                seen = dict(resp or [])
+                for stream, cursor in list(streams.items()):
+                    entries = seen.get(stream, [])
+                    if cursor != ">":
+                        # Walk our PEL; once it is empty switch to new entries.
+                        streams[stream] = entries[-1][0] if entries else ">"
+                    for msg_id, fields in entries:
+                        await self._handle_eventlog_entry(stream, msg_id, fields)
+            except asyncio.CancelledError:
+                break
+            except Exception as e:
+                if not self._running:
+                    break
+                if "NOGROUP" in str(e):
+                    streams = {}  # stream/group deleted: rescan recreates it
+                    last_scan = 0.0
+                logger.error("eventlog_consume_error", error=str(e), next_retry_s=delay)
+                await asyncio.sleep(delay)
+                delay = min(delay * 2, 30.0)
+
+    async def _handle_eventlog_entry(self, stream: str, msg_id: str, fields: dict) -> None:
+        r = redis_client.client
+        try:
+            payload = json.loads(fields.get("event", ""))
+        except (TypeError, json.JSONDecodeError):
+            payload = None
+        if isinstance(payload, dict) and payload.get("event_type") == "ticket_button_pressed":
+            payload["_event_id"] = msg_id
+            # Dedupe across PEL redelivery: at most one transaction per press.
+            if await r.set(f"evt:ticket:{stream}:{msg_id}", "1", nx=True, ex=3600):
+                await self._handle_ticket_button_pressed(payload)
+            else:
+                logger.info("ticket_event_duplicate_skipped", stream=stream, msg_id=msg_id)
+        await r.xack(stream, EVENTLOG_GROUP, msg_id)
+
     async def _handle_message(self, channel: str, data: str) -> None:
         """Handle a Redis pub/sub message."""
         try:
@@ -143,13 +254,19 @@ class EventConsumer:
             return
 
         if event_type == "ticket_button_pressed":
-            await self._handle_ticket_button_pressed(payload)
+            # _event_id = the daemon's XADD to the event-log stream succeeded,
+            # so _consume_eventlog owns this press. Without it (XADD failed)
+            # Pub/Sub is the only copy.
+            if "_event_id" not in payload:
+                await self._handle_ticket_button_pressed(payload)
         elif event_type == "rfid_card_read":
             await self._handle_rfid_card_read(payload)
         elif event_type == "vehicle_detected":
             await self._handle_vehicle_detected(payload)
         elif event_type == "help_button_pressed":
             await self._handle_help_button_pressed(payload)
+        elif event_type in ALERT_EVENTS:
+            await self._handle_operator_alert(payload, *ALERT_EVENTS[event_type])
 
     async def _handle_ticket_button_pressed(self, payload: dict) -> None:
         """Cash entry: create transaction, send print_ticket_then_open to daemon."""
@@ -166,6 +283,15 @@ class EventConsumer:
 
         gate_code = payload.get("gate_id", "")
         logger.info("ticket_button_pressed_received", gate_id=gate_code)
+        age = _event_age_s(payload)
+        if age is not None and age > TICKET_EVENT_MAX_AGE_S:
+            logger.warning(
+                "ticket_event_stale_dropped",
+                gate_id=gate_code,
+                age_s=round(age, 1),
+                event_id=payload.get("_event_id"),
+            )
+            return
 
         async with AsyncSessionLocal() as db:
             try:
@@ -184,13 +310,34 @@ class EventConsumer:
                 )
                 await db.commit()
 
-                await publish_command(
-                    PrintTicketThenOpenCommand(
-                        gate_id=gate_code,
-                        barcode=tx.barcode,
-                        gate_name=gate.name,
-                    )
+                command = PrintTicketThenOpenCommand(
+                    gate_id=gate_code,
+                    barcode=tx.barcode,
+                    gate_name=gate.name,
                 )
+                for attempt in (1, 2):
+                    try:
+                        await publish_command(command)
+                        break
+                    except Exception as e:
+                        if attempt == 2:
+                            # Committed ACTIVE transaction with no ticket and
+                            # no open: the daemon times out and re-arms, the
+                            # driver presses again and gets a second tx.
+                            logger.error(
+                                "cash_entry_command_publish_failed_orphan_tx",
+                                gate_id=gate_code,
+                                barcode=tx.barcode,
+                                transaction_id=tx.id,
+                                error=str(e),
+                            )
+                            return
+                        logger.warning(
+                            "cash_entry_command_publish_retry",
+                            gate_id=gate_code,
+                            barcode=tx.barcode,
+                            error=str(e),
+                        )
                 logger.info("cash_entry_ticket_sent", gate_id=gate_code, barcode=tx.barcode)
             except Exception as e:
                 logger.error("ticket_button_error", gate_id=gate_code, error=str(e))
@@ -204,6 +351,8 @@ class EventConsumer:
 
         from api.app.models import Gate, Member, ParkingTransaction
         from api.app.services.gate_command import publish_command
+        from api.app.services.transaction import create_entry_transaction
+        from api.database import AsyncSessionLocal
         from shared.audio_tracks import (
             CARD_EXPIRED,
             CARD_NOT_REGISTERED,
@@ -213,8 +362,6 @@ class EventConsumer:
             PLEASE_WAIT,
             UNCLOSED_TRANSACTION,
         )
-        from api.app.services.transaction import create_entry_transaction
-        from api.database import AsyncSessionLocal
         from shared.config import get_settings
         from shared.events import (
             DisplayTextCommand,
@@ -411,6 +558,41 @@ class EventConsumer:
                 await db.commit()
             except Exception as e:
                 logger.error("help_button_error", gate_id=gate_code, error=str(e))
+
+    async def _handle_operator_alert(self, payload: dict, alert_type: str, message: str) -> None:
+        """Persist a daemon/worker failure as an OperatorAlert row.
+
+        The WS broadcaster already forwards the raw event to the gate's POS
+        clients; the row is the durable record an operator can resolve.
+        """
+        from sqlalchemy import select
+
+        from api.app.models import Gate, OperatorAlert
+        from api.database import AsyncSessionLocal
+
+        gate_code = payload.get("gate_id", "")
+        logger.warning("operator_alert_event", gate_id=gate_code, alert_type=alert_type)
+        if payload.get("error"):
+            message = f"{message} ({payload.get('kind') or 'print'}: {payload['error']})"
+        async with AsyncSessionLocal() as db:
+            try:
+                gate = (
+                    await db.execute(select(Gate).where(Gate.code == gate_code))
+                ).scalar_one_or_none()
+                if gate is None:
+                    logger.error("operator_alert_gate_not_found", gate_id=gate_code)
+                    return
+                db.add(
+                    OperatorAlert(
+                        gate_type=gate.direction.lower(),
+                        gate_id=gate.id,
+                        alert_type=alert_type,
+                        message=message,
+                    )
+                )
+                await db.commit()
+            except Exception as e:
+                logger.error("operator_alert_error", gate_id=gate_code, error=str(e))
 
     async def _handle_vehicle_detected(self, payload: dict) -> None:
         """Handle vehicle_detected event — logged for monitoring."""

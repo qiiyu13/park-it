@@ -41,7 +41,10 @@ async def check_gate_heartbeats(ctx) -> dict:
             gates = (
                 await db.execute(
                     select(Gate.code, Gate.name, Gate.direction).where(
-                        Gate.is_active == True  # noqa: E712
+                        Gate.is_active == True,  # noqa: E712
+                        # Only entry lanes run a daemon; OUT lanes are driven by
+                        # booth_bridge and never beat (false hourly alerts).
+                        Gate.direction == "IN",
                     )
                 )
             ).all()
@@ -49,6 +52,8 @@ async def check_gate_heartbeats(ctx) -> dict:
         offline = []
         controller_down = []
         for code, name, direction in gates:
+            if direction != "IN":
+                continue
             last = await redis.get(f"gate:heartbeat:{code}")
             if last is None:
                 misses = await redis.incr(f"alert:hb_miss:{code}")
