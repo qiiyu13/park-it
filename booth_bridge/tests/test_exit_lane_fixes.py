@@ -290,3 +290,14 @@ async def test_ws_origin_check_and_request_id(unused_tcp_port, origin, ok):
         assert reply["error"]
     finally:
         await server.stop()
+
+
+async def test_startup_close_waits_out_close_delay(tmp_path, fake_serial):
+    """Crashed right after opening: the car still gets the normal close delay."""
+    _stateful(tmp_path)._record_state("open")
+    restarted = _stateful(tmp_path, delay=0.3)
+    loop = asyncio.get_running_loop()
+    t0 = loop.time()
+    assert await restarted.close_if_left_open() is True
+    assert loop.time() - t0 >= 0.25
+    assert fake_serial.writes == [CLOSE]

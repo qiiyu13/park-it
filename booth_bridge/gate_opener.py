@@ -219,8 +219,21 @@ class GateOpener:
         if state != "open":
             logger.info("startup_close_skipped", gate_id=self.gate_id, last_state=state)
             return False
+        # Crashed mid-cycle: the car may still be passing. Give it the rest of
+        # the normal close delay before dropping the boom.
+        wait = self.close_delay_s - self._seconds_since_record()
+        if wait > 0:
+            logger.warning("relay_left_open_waiting", gate_id=self.gate_id, wait_s=round(wait, 1))
+            await asyncio.sleep(wait)
         logger.warning("relay_left_open_closing", gate_id=self.gate_id)
         return await self.send_close()
+
+    def _seconds_since_record(self) -> float:
+        try:
+            at = json.loads(self.state_path.read_text())["at"]  # type: ignore[union-attr]
+            return max(0.0, (datetime.now(UTC) - datetime.fromisoformat(at)).total_seconds())
+        except (OSError, ValueError, KeyError, TypeError, AttributeError):
+            return 0.0
 
     async def send_close(self) -> bool:
         """Write the close command once."""
