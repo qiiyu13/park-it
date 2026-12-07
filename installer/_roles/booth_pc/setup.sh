@@ -403,6 +403,13 @@ phase_configure() {
     mkdir -p /etc/parking
     chown parking:parking /etc/parking
 
+    # Enable a peripheral only if its device exists: a missing port makes the
+    # bridge retry-log forever and the POS shows hardware that isn't there.
+    dev_enabled() { [[ -e "$1" ]] && echo true || echo false; }
+    EMONEY_ON=$(dev_enabled "$EMONEY_DEV")
+    PRINTER_ON=$(dev_enabled "$PRINTER_DEV")
+    SCANNER_ON=$(dev_enabled "$SCANNER_DEV")
+
     cat > /etc/parking/booth.json <<EOF
 {
   "name": "${BOOTH_NAME}",
@@ -413,18 +420,18 @@ phase_configure() {
   "api_key": "${INTERNAL_API_KEY}",
   "peripherals": {
     "emoney_reader": {
-      "enabled": true,
+      "enabled": ${EMONEY_ON},
       "device": "${EMONEY_DEV}",
       "baudrate": ${EMONEY_BAUD},
       "init_key": "${EMONEY_INIT_KEY_HEX}"
     },
     "receipt_printer": {
-      "enabled": true,
+      "enabled": ${PRINTER_ON},
       "device": "${PRINTER_DEV}",
       "baudrate": ${PRINTER_BAUD}
     },
     "barcode_scanner": {
-      "enabled": true,
+      "enabled": ${SCANNER_ON},
       "device": "${SCANNER_DEV}",
       "baudrate": ${SCANNER_BAUD}
     },
@@ -435,6 +442,7 @@ phase_configure() {
 }
 EOF
     chown parking:parking /etc/parking/booth.json
+    chmod 600 /etc/parking/booth.json  # booth-bridge runs as User=parking
     ok "Booth config written to /etc/parking/booth.json"
 
     # Self-register the POS row so the first heartbeat doesn't 404 and the
@@ -442,7 +450,8 @@ EOF
     info "Registering booth '${BOOTH_CODE}' with the server..."
     REGISTER_BODY=$(printf '{"booth_code":"%s","name":"%s","ip_address":"%s","default_gate_code":"%s"}' \
         "$BOOTH_CODE" "$BOOTH_NAME" "$BOOTH_IP" "$GATE_CODE")
-    if REGISTER_JSON=$(curl -fsS -X POST "${API_BASE_URL:-http://${SERVER_IP}}/api/pos/register" \
+    # -k: enroll now returns https:// and the server cert is self-signed.
+    if REGISTER_JSON=$(curl -kfsS -X POST "${API_BASE_URL:-http://${SERVER_IP}}/api/pos/register" \
         -H "Content-Type: application/json" \
         -H "X-API-Key: ${INTERNAL_API_KEY}" \
         -d "$REGISTER_BODY" 2>/dev/null); then

@@ -147,3 +147,15 @@ async def test_booth_receipt_is_queued_for_the_bridge(
     ]
     again = await client.post("/api/pos/pending-print", json={"booth_code": "BOOTH"})
     assert again.json()["jobs"] == []  # taken jobs are gone
+
+    # A job queued during a bridge outage is dropped, not printed for the next car.
+    import json as _json
+    import time as _time
+
+    from shared.redis import redis_client
+
+    await redis_client.client.rpush(pw.booth_print_key("BOOTH"), _json.dumps(
+        {"data_b64": "eA==", "device": None, "queued_at": _time.time() - 120}
+    ))
+    stale = await client.post("/api/pos/pending-print", json={"booth_code": "BOOTH"})
+    assert stale.json()["jobs"] == []

@@ -16,7 +16,10 @@ import asyncio
 import contextlib
 import json
 import signal
+import urllib.error
 from collections.abc import Awaitable, Callable
+from pathlib import Path
+from typing import Any
 
 from booth_bridge.api_client import ApiClient
 from booth_bridge.gate_opener import GateOpener
@@ -24,10 +27,96 @@ from booth_bridge.health_server import HealthServer
 from booth_bridge.omnikey_poller import OmnikeyPoller
 from booth_bridge.outbox import ResultOutbox
 from booth_bridge.serial_manager import SerialManager
-from booth_bridge.websocket_server import WebSocketServer
+from booth_bridge.websocket_server import WebSocketServer, allowed_origins
 from shared.logging import configure_logging, get_logger
 
 logger = get_logger("booth_bridge")
+
+
+def load_gate_cache(path: Path, gate_code: str) -> dict | None:
+    """Last good gate row saved by a previous run (None if absent/other gate)."""
+    try:
+        data = json.loads(path.read_text())
+    except (OSError, ValueError):
+        return None
+    if isinstance(data, dict) and data.get("code") == gate_code:
+        return data
+    return None
+
+
+def save_gate_cache(path: Path, gate_data: dict) -> None:
+    """Persist the gate row so a later boot with the server down still opens."""
+    try:
+        tmp = path.with_suffix(".tmp")
+        tmp.write_text(json.dumps(gate_data))
+        tmp.replace(path)
+    except OSError as e:
+        logger.warning("gate_cache_write_failed", path=str(path), error=str(e))
+
+
+async def drain_outbox_once(outbox: ResultOutbox, post: Callable[[dict], tuple[int, str]]) -> None:
+    """One pass over undelivered e-money results.
+
+    Network errors stop the pass (API down, retry next tick); 4xx quarantines
+    the entry; anything unexpected skips just that entry.
+    """
+    for payload in outbox.pending():
+        try:
+            status, body = await asyncio.to_thread(post, payload)
+        except urllib.error.HTTPError as e:
+            status, body = e.code, e.read().decode(errors="replace")
+        except OSError as e:  # URLError, timeouts, refused
+            logger.warning("outbox_drain_post_failed", error=str(e))
+            return
+        except Exception as e:
+            logger.error(
+                "outbox_drain_entry_failed",
+                error=str(e),
+                transaction_id=payload.get("transaction_id"),
+            )
+            continue
+        if status == 200:
+            outbox.remove(payload)
+            logger.info(
+                "outbox_drain_delivered",
+                status=payload.get("status"),
+                transaction_id=payload.get("transaction_id"),
+            )
+        elif 400 <= status < 500:
+            # Deterministic rejection: keep for manual inspection but stop
+            # retrying it every 30s. Other entries still drain.
+            logger.error(
+                "outbox_drain_rejected",
+                status=status,
+                body=body[:300],
+                transaction_id=payload.get("transaction_id"),
+            )
+            outbox.quarantine(payload)
+        else:
+            return  # 5xx — server unhealthy, retry next tick
+
+
+async def run_print_job(
+    job: dict[str, Any],
+    serial_manager: SerialManager,
+    broadcast: Callable[[dict], Awaitable[None]],
+) -> None:
+    """Write one server-queued print job; tell the POS when it fails."""
+    import base64
+
+    device = job.get("device")
+    try:
+        data = base64.b64decode(job.get("data_b64") or "")
+        written = await asyncio.to_thread(
+            serial_manager.write_device,
+            device,
+            int(job.get("baudrate") or 9600),
+            data,
+        )
+        logger.info("booth_print_done", device=device, bytes=written)
+    except Exception as e:
+        logger.error("booth_print_failed", device=device, error=str(e))
+        await broadcast({"event": "print_failed", "device": device, "error": str(e)})
 
 
 async def _supervise(
@@ -149,19 +238,32 @@ async def main() -> None:
             ),
         )
 
+    # Last good gate row on disk (StateDirectory=parking-bridge): after a power
+    # cut the booth PC usually boots before the server, and exits must still
+    # open from the cached relay config.
+    gate_cache_path = Path(config.get("state_dir", "/var/lib/parking-bridge")) / "gate.json"
+    gate_fetched = False
     boot_signature: tuple | None = None
     if api_client and gate_code:
         gate_data = await api_client.fetch_gate(gate_code)
         if gate_data:
-            gate_opener = GateOpener(gate_data)
-            boot_signature = _gate_signature(gate_data)
-            logger.info("gate_opener_ready", gate=gate_code)
-            rfid_poller = _build_poller(gate_data, gate_opener)
+            gate_fetched = True
+            save_gate_cache(gate_cache_path, gate_data)
         else:
+            gate_data = load_gate_cache(gate_cache_path, gate_code)
             logger.warning(
                 "gate_fetch_failed_at_boot_will_retry_in_refresher",
                 gate_code=gate_code,
+                using_cache=gate_data is not None,
             )
+        if gate_data:
+            gate_opener = GateOpener(gate_data)
+            boot_signature = _gate_signature(gate_data)
+            logger.info("gate_opener_ready", gate=gate_code, from_cache=not gate_fetched)
+            rfid_poller = _build_poller(gate_data, gate_opener)
+            # A crash between open and close can leave the relay latched open.
+            if gate_opener.is_present():
+                await gate_opener.send_close()
 
     # Durable queue for e-money results: the card is debited before the API
     # hears about it, so results must survive API outages and bridge crashes.
@@ -196,6 +298,7 @@ async def main() -> None:
         gate_opener=gate_opener,
         outbox=outbox,
         emoney_init_key=emoney_init_key,
+        origins=allowed_origins(config.get("api_base_url")),
     )
     ws_server_ref[0] = ws_server
     await ws_server.start()
@@ -205,31 +308,7 @@ async def main() -> None:
         while True:
             await asyncio.sleep(30)
             assert outbox is not None
-            for payload in outbox.pending():
-                try:
-                    status, body = await asyncio.to_thread(ws_server._post_booth_result_sync, payload)
-                except Exception as e:
-                    logger.warning("outbox_drain_post_failed", error=str(e))
-                    break  # API still down — back off until next tick
-                if status == 200:
-                    outbox.remove(payload)
-                    logger.info(
-                        "outbox_drain_delivered",
-                        status=payload.get("status"),
-                        transaction_id=payload.get("transaction_id"),
-                    )
-                elif 400 <= status < 500:
-                    # Deterministic rejection: keep for manual inspection but
-                    # stop retrying it every 30s. Other entries still drain.
-                    logger.error(
-                        "outbox_drain_rejected",
-                        status=status,
-                        body=body[:300],
-                        transaction_id=payload.get("transaction_id"),
-                    )
-                    outbox.quarantine(payload)
-                else:
-                    break  # 5xx — server unhealthy, retry next tick
+            await drain_outbox_once(outbox, ws_server._post_booth_result_sync)
 
     if rfid_poller is not None:
         rfid_poller.start()
@@ -241,6 +320,7 @@ async def main() -> None:
     gate_opener_state: dict = {
         "opener": gate_opener,
         "signature": boot_signature,
+        "fetched": gate_fetched,
     }
     rfid_poller_state: dict = {"poller": rfid_poller}
     # Forward-declared so _refresh_gate_config can register a new supervisor
@@ -249,7 +329,7 @@ async def main() -> None:
     supervisors: list[asyncio.Task] = []
 
     async def _refresh_gate_config() -> None:
-        """Re-fetch gate row every 60s.
+        """Re-fetch gate row: every 5s until the first success, then every 60s.
 
         Handles three cases:
         1. Cold-start with API down — gate_opener was None; build it once API
@@ -264,7 +344,7 @@ async def main() -> None:
         if not (api_client and gate_code):
             return
         while True:
-            await asyncio.sleep(60)
+            await asyncio.sleep(60 if gate_opener_state["fetched"] else 5)
             try:
                 gate_data = await api_client.fetch_gate(gate_code)
             except Exception as e:
@@ -273,6 +353,8 @@ async def main() -> None:
             if not gate_data:
                 logger.warning("gate_refresh_no_data", gate_code=gate_code)
                 continue
+            gate_opener_state["fetched"] = True
+            save_gate_cache(gate_cache_path, gate_data)
             new_sig = _gate_signature(gate_data)
             cur_sig = gate_opener_state.get("signature")
             opener_changed = (
@@ -292,6 +374,8 @@ async def main() -> None:
                     gate=gate_code,
                     cold_start=cur_sig is None,
                 )
+                if cur_sig is None and new_opener.is_present():
+                    await new_opener.send_close()  # first opener this run
 
             # Try to bring up Omnikey poller if config now enables it and we
             # don't already have one running. Reuse the live opener (which
@@ -354,8 +438,12 @@ async def main() -> None:
             if api_client is not None and booth_code and opener is not None:
                 try:
                     result = await api_client.take_pending_open(booth_code)
+                    if (result or {}).get("gate_codes") is not None:
+                        ws_server.booth_gate_codes = set(result["gate_codes"])
                     command = (result or {}).get("command")
-                    if command and command.get("gate_code") != gate_code:
+                    if command and command.get("gate_code") not in (
+                        {gate_code} | ws_server.booth_gate_codes
+                    ):
                         # Strict gate ownership: this booth only drives its own
                         # relay. Never open another gate's barrier.
                         logger.warning(
@@ -390,23 +478,10 @@ async def main() -> None:
         The server cannot reach a printer plugged into this PC, so it queues
         the ESC/POS bytes in Redis (5 min expiry) and we take them every second.
         """
-        import base64
-
         booth_code = config["code"]
         while True:
             for job in await api_client.take_pending_print(booth_code):
-                device = job.get("device")
-                try:
-                    data = base64.b64decode(job.get("data_b64") or "")
-                    written = await asyncio.to_thread(
-                        serial_manager.write_device,
-                        device,
-                        int(job.get("baudrate") or 9600),
-                        data,
-                    )
-                    logger.info("booth_print_done", device=device, bytes=written)
-                except Exception as e:
-                    logger.error("booth_print_failed", device=device, error=str(e))
+                await run_print_job(job, serial_manager, ws_server.broadcast)
             await asyncio.sleep(1)
 
     async def _ws_serve_lifetime() -> None:
@@ -441,6 +516,7 @@ async def main() -> None:
     def _snapshot() -> dict:
         live_opener = gate_opener_state.get("opener")
         live_poller = rfid_poller_state.get("poller")
+        booth_gates = ws_server.booth_gate_codes
         return {
             "status": "ok",
             "booth": {
@@ -451,6 +527,10 @@ async def main() -> None:
                 "code": getattr(live_opener, "gate_id", None) if live_opener else None,
                 "configured": live_opener is not None,
                 "present": bool(live_opener and live_opener.is_present()),
+                "booth_gates": sorted(booth_gates),
+                # booth.json default_gate_code is not one of this booth's OUT
+                # gates on the server: fix Device -> POS/Gates or booth.json.
+                "mismatch": bool(booth_gates) and gate_code not in booth_gates,
             },
             "rfid": {
                 "connected": bool(live_poller and live_poller.connected),
@@ -491,6 +571,7 @@ async def main() -> None:
                 "ws_clients": snap["ws"]["clients"],
                 "last_card_at": snap["rfid"]["last_card_at"],
                 "bridge_version": bridge_version,
+                "gate_mismatch": snap["gate"]["mismatch"],
             }
             await api_client.heartbeat(payload)
             await asyncio.sleep(15)

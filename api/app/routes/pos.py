@@ -18,11 +18,11 @@ from api.app.schemas.pos import (
     BoothHeartbeat,
     BoothHeartbeatResponse,
     BoothRegisterRequest,
+    PendingOpenRequest,
     PosCreate,
     PosResponse,
     PosUpdate,
     ReprintReceiptRequest,
-    PendingOpenRequest,
 )
 from api.app.services.shift_utils import get_current_shift
 from api.database import get_db
@@ -204,6 +204,7 @@ async def booth_heartbeat(
         "ws_clients": payload.ws_clients,
         "last_card_at": payload.last_card_at,
         "bridge_version": payload.bridge_version,
+        "gate_mismatch": payload.gate_mismatch,
     }
     await db.commit()
     return BoothHeartbeatResponse(booth_code=pos.code, last_seen_at=now)
@@ -399,19 +400,35 @@ async def take_pending_print(
 ) -> dict:
     """Booth bridge poller: take queued print jobs for printers on this booth PC.
 
-    Each job is {data_b64, device, baudrate}; a blank device means the booth's
-    own receipt_printer from booth.json.
+    Each job is {data_b64, device, baudrate, queued_at}; a blank device means
+    the booth's own receipt_printer from booth.json. Jobs older than
+    BOOTH_PRINT_MAX_AGE_S are dropped here (server clock on both ends, so a
+    drifting booth PC clock can't eat receipts): after a bridge outage the
+    backlog belongs to cars that already left.
     """
-    from workers.critical.print_worker import booth_print_key
+    import time
+
+    from workers.critical.print_worker import BOOTH_PRINT_MAX_AGE_S, booth_print_key
 
     await redis_client.connect()
     raw_jobs = await redis_client.client.lpop(booth_print_key(payload.booth_code), 10) or []
     jobs = []
+    now = time.time()
     for raw in raw_jobs:
         try:
-            jobs.append(json.loads(raw))
+            job = json.loads(raw)
         except json.JSONDecodeError:
             logger.warning("booth_print_job_invalid", booth=payload.booth_code)
+            continue
+        queued_at = job.pop("queued_at", None)
+        if queued_at is not None and now - float(queued_at) > BOOTH_PRINT_MAX_AGE_S:
+            logger.warning(
+                "booth_print_job_stale_dropped",
+                booth=payload.booth_code,
+                age_s=round(now - float(queued_at)),
+            )
+            continue
+        jobs.append(job)
     return {"jobs": jobs}
 
 
@@ -425,7 +442,9 @@ async def take_pending_open(
 
     Admin can open either lane (Kasir Mobil / Kasir Motor); both share the
     booth's relay, so the poller must look at every OUT gate assigned to the
-    booth, not just its default lane.
+    booth, not just its default lane. ``gate_codes`` tells the bridge which
+    gates it owns, so it accepts opens for all of them (POS default lane may
+    differ from booth.json default_gate_code).
     """
     pos = (
         await db.execute(select(Pos).where(Pos.code == payload.booth_code))
@@ -451,7 +470,7 @@ async def take_pending_open(
         if not raw:
             continue
         try:
-            return {"command": json.loads(raw)}
+            return {"command": json.loads(raw), "gate_codes": list(gate_codes)}
         except json.JSONDecodeError:
             continue
-    return {"command": None}
+    return {"command": None, "gate_codes": list(gate_codes)}

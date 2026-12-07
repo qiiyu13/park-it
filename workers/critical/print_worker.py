@@ -297,6 +297,7 @@ def _build_escpos_shift_slip(summary: dict[str, Any], location_name: str = "") -
 
 
 BOOTH_PRINT_TTL_S = 300  # a receipt nobody picked up in 5 min is stale; drop it
+BOOTH_PRINT_MAX_AGE_S = 60  # pending-print drops older jobs (car already gone)
 
 
 def booth_print_key(booth_code: str) -> str:
@@ -312,6 +313,7 @@ async def _queue_booth_print(escpos_data: bytes, print_config: dict[str, Any]) -
     """
     import base64
     import json
+    import time
 
     from shared.redis import redis_client
 
@@ -324,6 +326,7 @@ async def _queue_booth_print(escpos_data: bytes, print_config: dict[str, Any]) -
         "data_b64": base64.b64encode(escpos_data).decode(),
         "device": print_config.get("printer_device") or None,
         "baudrate": print_config.get("baudrate") or 9600,
+        "queued_at": time.time(),
     }))
     await redis_client.client.expire(key, BOOTH_PRINT_TTL_S)
     return key

@@ -25,6 +25,7 @@ from __future__ import annotations
 import asyncio
 import json
 import socket
+import ssl
 import time
 import urllib.error
 import urllib.request
@@ -42,6 +43,28 @@ _POST_SAFE_RETRY = (ConnectionRefusedError, socket.gaierror)
 
 # GET: idempotent — any transient socket error is fine to retry.
 _GET_TRANSIENT = (OSError, TimeoutError)
+
+
+# Poll loops (pending open/print, heartbeat) run every 1-15s; a short timeout
+# keeps a hung server from pinning worker threads the payment path needs.
+POLL_TIMEOUT_S = 3.0
+
+
+def ssl_context_for(url: str) -> ssl.SSLContext | None:
+    """TLS context for the booth -> server link, or None for plain http.
+
+    The server installer serves https with a self-signed certificate, so the
+    certificate is not verified. ponytail: this stops passive sniffing of the
+    API key on the LAN, not an active MITM; pin the server cert fingerprint at
+    enroll if that threat matters. Old booth.json files with http:// keep
+    working unchanged.
+    """
+    if not url.startswith("https://"):
+        return None
+    ctx = ssl.create_default_context()
+    ctx.check_hostname = False
+    ctx.verify_mode = ssl.CERT_NONE
+    return ctx
 
 
 def _is_retryable_post(exc: BaseException) -> bool:
@@ -71,9 +94,12 @@ class ApiClient:
     def __init__(self, base_url: str, api_key: str) -> None:
         self.base_url = base_url.rstrip("/")
         self.api_key = api_key
+        self._ssl = ssl_context_for(self.base_url)
 
-    async def _post(self, path: str, body: dict[str, Any]) -> dict[str, Any]:
-        return await asyncio.to_thread(self._post_sync, path, body)
+    async def _post(
+        self, path: str, body: dict[str, Any], timeout: float = 15.0
+    ) -> dict[str, Any]:
+        return await asyncio.to_thread(self._post_sync, path, body, timeout)
 
     async def _get(self, path: str) -> dict[str, Any]:
         return await asyncio.to_thread(self._get_sync, path)
@@ -86,7 +112,7 @@ class ApiClient:
                 req = urllib.request.Request(
                     url, headers={"X-API-Key": self.api_key}, method="GET"
                 )
-                with urllib.request.urlopen(req, timeout=10) as resp:
+                with urllib.request.urlopen(req, timeout=10, context=self._ssl) as resp:
                     return json.loads(resp.read().decode())
             except Exception as e:
                 last_exc = e
@@ -97,7 +123,9 @@ class ApiClient:
                 raise
         raise last_exc  # type: ignore[misc]
 
-    def _post_sync(self, path: str, body: dict[str, Any]) -> dict[str, Any]:
+    def _post_sync(
+        self, path: str, body: dict[str, Any], timeout: float = 15.0
+    ) -> dict[str, Any]:
         url = f"{self.base_url}{path}"
         data = json.dumps(body).encode()
         last_exc: BaseException | None = None
@@ -112,7 +140,7 @@ class ApiClient:
                     },
                     method="POST",
                 )
-                with urllib.request.urlopen(req, timeout=15) as resp:
+                with urllib.request.urlopen(req, timeout=timeout, context=self._ssl) as resp:
                     return json.loads(resp.read().decode())
             except Exception as e:
                 last_exc = e
@@ -144,7 +172,7 @@ class ApiClient:
         """Poll + take an admin-queued open for any OUT gate of this booth."""
         try:
             return await self._post(
-                "/api/pos/pending-open", {"booth_code": booth_code}
+                "/api/pos/pending-open", {"booth_code": booth_code}, POLL_TIMEOUT_S
             )
         except Exception as e:
             logger.warning("pending_open_poll_failed", error=str(e))
@@ -153,7 +181,9 @@ class ApiClient:
     async def take_pending_print(self, booth_code: str) -> list[dict[str, Any]]:
         """Take print jobs the server queued for printers on this booth PC."""
         try:
-            result = await self._post("/api/pos/pending-print", {"booth_code": booth_code})
+            result = await self._post(
+                "/api/pos/pending-print", {"booth_code": booth_code}, POLL_TIMEOUT_S
+            )
             return list((result or {}).get("jobs") or [])
         except Exception as e:
             logger.warning("pending_print_poll_failed", error=str(e))
@@ -169,7 +199,7 @@ class ApiClient:
         spam the server with duplicate writes when it's overloaded).
         """
         try:
-            return await self._post("/api/pos/heartbeat", payload)
+            return await self._post("/api/pos/heartbeat", payload, POLL_TIMEOUT_S)
         except Exception as e:
             logger.warning("heartbeat_failed", error=str(e))
             return None

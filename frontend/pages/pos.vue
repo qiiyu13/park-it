@@ -397,6 +397,8 @@ let unsubscribeWs = null
 let boothWs = null
 let boothWsReconnectTimer = null
 let boothWsReconnectAttempts = 0
+// request_id -> resolver for bridge replies (broadcasts share the socket).
+const boothPending = new Map()
 const showCashDialog = ref(false)
 const showRfidDialog = ref(false)
 const showManualOpen = ref(false)
@@ -914,6 +916,28 @@ function waitForBoothConnection(timeoutMs = 1500) {
   })
 }
 
+// Send a command to booth_bridge and wait for its reply (matched by
+// request_id). Resolves {status:false, error} on timeout instead of throwing.
+function boothRequest(payload, timeoutMs = 5000) {
+  const requestId = `${Date.now()}-${Math.random().toString(36).slice(2, 8)}`
+  return new Promise((resolve) => {
+    const timer = setTimeout(() => {
+      boothPending.delete(requestId)
+      resolve({ status: false, error: 'booth bridge tidak menjawab' })
+    }, timeoutMs)
+    boothPending.set(requestId, (reply) => {
+      clearTimeout(timer)
+      boothPending.delete(requestId)
+      resolve(reply)
+    })
+    try {
+      boothWs.send(JSON.stringify({ ...payload, request_id: requestId }))
+    } catch (e) {
+      boothPending.get(requestId)?.({ status: false, error: e?.message || 'kirim gagal' })
+    }
+  })
+}
+
 async function openGateAction() {
   if (!selectedGate.value) return
 
@@ -923,6 +947,8 @@ async function openGateAction() {
   if (!gateStore.boothConnected || boothWs?.readyState !== WebSocket.OPEN) {
     connectBooth()
     if (!(await waitForBoothConnection(1500))) {
+      gateStore.awaitingGateOpen = true // paid car: retry without a supervisor
+      sound.paymentFailed()
       toast.error('Booth bridge tidak terhubung — reload POS atau cek service booth-bridge-booth di PC kasir')
       return
     }
@@ -933,13 +959,21 @@ async function openGateAction() {
   // bridge's pre-configured GateOpener (gate.hardware_config + booth.json),
   // so a stale POS cache can't write to the wrong port.
   if (gateStore.boothConnected && boothWs) {
-    boothWs.send(JSON.stringify({
+    const reply = await boothRequest({
       action: 'open_gate',
       gate_code: selectedGate.value.code,
-    }))
-    sound.gateOpen()
-    toast.success('Palang pintu dibuka')
-    gateStore.clearTransaction()
+    })
+    if (reply.status === true) {
+      sound.gateOpen()
+      toast.success('Palang pintu dibuka')
+      gateStore.clearTransaction()
+    } else {
+      // Keep the paid transaction on the "Buka Palang" screen so the operator
+      // can press again without a supervisor.
+      gateStore.awaitingGateOpen = true
+      sound.paymentFailed()
+      toast.error(`Palang gagal dibuka: ${reply.error || reply.message || 'tidak diketahui'}. Tekan Buka Palang lagi.`)
+    }
     return
   }
 
@@ -980,10 +1014,16 @@ async function submitManualOpen({ username, password, reason }) {
       body: JSON.stringify({ username, password, reason }),
     })
     if (gateStore.boothConnected && boothWs) {
-      boothWs.send(JSON.stringify({
+      const reply = await boothRequest({
         action: 'open_gate',
         gate_code: selectedGate.value.code,
-      }))
+      })
+      if (reply.status !== true) {
+        sound.paymentFailed()
+        manualOpenError.value = `Palang gagal dibuka: ${reply.error || reply.message || 'tidak diketahui'}`
+        return
+      }
+      sound.gateOpen()
       toast.success('Palang pintu dibuka (manual)')
     } else {
       toast.success('Otorisasi diterima — perintah buka dikirim')
@@ -1015,11 +1055,23 @@ function vehicleLeftAction() {
   toast.info('Kendaraan pergi — transaksi dibersihkan')
 }
 
+// Detach handlers before closing: a closing old socket must not flip the
+// connection state or schedule a reconnect over the new one.
+function dropBoothSocket() {
+  if (boothWsReconnectTimer) {
+    clearTimeout(boothWsReconnectTimer)
+    boothWsReconnectTimer = null
+  }
+  if (boothWs) {
+    boothWs.onopen = boothWs.onclose = boothWs.onerror = boothWs.onmessage = null
+    try { boothWs.close() } catch { /* ignore */ }
+    boothWs = null
+  }
+}
+
 // Booth bridge connection
 function connectBooth() {
-  if (boothWs) {
-    try { boothWs.close() } catch { /* ignore */ }
-  }
+  dropBoothSocket()
 
   const boothUrl = config.public.boothBridgeUrl || 'ws://localhost:5678/'
   boothWs = new WebSocket(boothUrl)
@@ -1056,19 +1108,21 @@ function connectBooth() {
 }
 
 function disconnectBooth() {
-  if (boothWsReconnectTimer) {
-    clearTimeout(boothWsReconnectTimer)
-    boothWsReconnectTimer = null
-  }
-  if (boothWs) {
-    try { boothWs.close() } catch { /* ignore */ }
-    boothWs = null
-  }
+  dropBoothSocket()
   gateStore.setBoothConnected(false)
   resetBoothHardware()
 }
 
 function handleBoothMessage(data) {
+  if (data.request_id && boothPending.has(data.request_id)) {
+    boothPending.get(data.request_id)(data)
+    return
+  }
+  // Older bridge (not yet updated) replies to open_gate without request_id.
+  if (!data.request_id && boothPending.size === 1 && ['Gate opened', 'Gate open failed'].includes(data.message)) {
+    boothPending.values().next().value(data)
+    return
+  }
   // Server-pushed events from booth_bridge (UHF auto-flow, eMoney broadcast)
   if (data.type === 'hardware_status') {
     updateBoothHardware(data)
@@ -1082,6 +1136,17 @@ function handleBoothMessage(data) {
       sound.paymentFailed()
       toast.error(data.message || `Kartu ${data.card_number} ditolak`)
     }
+    return
+  }
+  if (data.event === 'print_failed') {
+    sound.paymentFailed()
+    toast.error('Struk gagal dicetak')
+    return
+  }
+  if (data.event === 'gate_open_failed') {
+    gateStore.awaitingGateOpen = true
+    sound.paymentFailed()
+    toast.error('Palang gagal dibuka. Tekan Buka Palang lagi.')
     return
   }
   if (data.event === 'emoney_payment_completed') {

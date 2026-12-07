@@ -196,6 +196,9 @@ class OmnikeyPoller:
                 except BlockingIOError:
                     pass
                 except OSError as e:
+                    # Unplugged: the fd stays readable forever, so without
+                    # this the callback spins the loop at 100% CPU.
+                    loop.remove_reader(dev.fd)
                     queue.put_nowait(e)
 
             loop.add_reader(dev.fd, _on_readable)
