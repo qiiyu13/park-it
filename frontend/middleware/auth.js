@@ -38,7 +38,7 @@ export default defineNuxtRouteMiddleware(async (to) => {
 
   // Forced user switch: drop the current session (operator -> admin is the
   // common case on a shared PC) and let the login page render.
-  if (to.path === '/login' && to.query.switch) {
+  if (to.path === '/login' && to.query?.switch) {
     if (authStore.isLoggedIn) {
       await authStore.logout()
     }

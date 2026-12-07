@@ -220,7 +220,7 @@ class TestHandover:
                 db_session, gate_id=gate.id, worker_id=incoming.id
             )
         assert exc.value.status_code == 409
-        assert "confirm-incoming" in exc.value.detail
+        assert "serah terima tertunda" in exc.value.detail
 
     async def test_takeover_requires_pending_state(self, db_session: AsyncSession):
         worker = await _worker(db_session)

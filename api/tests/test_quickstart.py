@@ -26,7 +26,7 @@ class TestQuickstartProvision:
         assert result.admin_password
         assert len(result.admin_password) >= 8
         assert result.site_created is True
-        assert set(result.vehicle_types_created) == {"MOTOR", "MOBIL", "BUS"}
+        assert set(result.vehicle_types_created) == {"MOTOR", "MOBIL"}
         assert result.area_created is True
         assert [g["code"] for g in result.gates_created] == ["GIN-01", "GOUT-01"]
         assert result.gates_created[0]["controller"] == "192.168.1.100:5000"
@@ -63,7 +63,7 @@ class TestQuickstartProvision:
         assert counts == {
             "users": 1,
             "gates": 2,
-            "vehicle_types": 3,
+            "vehicle_types": 2,
             "areas": 1,
         }
 
@@ -84,7 +84,7 @@ class TestQuickstartProvision:
         ]
         assert result.gates_created[0]["controller"] == "10.0.0.50:5000"
         assert result.gates_created[1]["controller"] == "10.0.0.51:5000"
-        assert set(result.vehicle_types_created) == {"MOTOR", "MOBIL", "TRUK"}
+        assert set(result.vehicle_types_created) == {"MOTOR", "MOBIL"}
 
     @pytest.mark.parametrize(
         ("kwargs", "message"),

@@ -56,13 +56,13 @@ class TestCalculateTariff:
         fee = calculate_tariff(entry, exit_, "MOTOR", DEFAULT_TARIFF_CONFIG)
         assert fee == 4000  # 2 * 2000
 
-    def test_bus_rate(self):
-        """Bus rate is higher."""
+    def test_unknown_type_raises(self):
+        """A type missing from the config is an error, never a silent default."""
         entry = datetime(2026, 4, 25, 10, 0, 0)
-        exit_ = datetime(2026, 4, 25, 12, 0, 0)  # 2 hours
+        exit_ = datetime(2026, 4, 25, 12, 0, 0)
 
-        fee = calculate_tariff(entry, exit_, "BUS", DEFAULT_TARIFF_CONFIG)
-        assert fee == 20000  # 2 * 10000
+        with pytest.raises(ValueError, match="Unknown vehicle type"):
+            calculate_tariff(entry, exit_, "BUS", DEFAULT_TARIFF_CONFIG)
 
     def test_exit_before_entry_raises(self):
         """Exit before entry raises ValueError."""

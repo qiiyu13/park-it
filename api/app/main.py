@@ -34,7 +34,6 @@ async def lifespan(app: FastAPI):
     # Seed settings that newer features expect. Idempotent; never overwrites an
     # operator's choice.
     try:
-        from sqlalchemy import select
 
         from api.app.models.setting import Setting
         from api.database import AsyncSessionLocal

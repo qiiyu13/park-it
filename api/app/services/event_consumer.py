@@ -395,13 +395,16 @@ class EventConsumer:
                     # Exit: close active transaction, fee=0, open gate
                     from api.app.services.payment import process_rfid_payment
                     try:
-                        await process_rfid_payment(
+                        from api.app.services.payment import run_exit_side_effects
+
+                        result = await process_rfid_payment(
                             db,
                             gate_id=gate_code,
                             gate_out_id=gate.id,
                             card_number=card_number,
                         )
                         await db.commit()
+                        await run_exit_side_effects(db, gate_code, result["transaction"].id, None)
                         # Daemon-driven OUT lane: the API must issue the open.
                         # Booth-driven exits open locally in booth_bridge, so
                         # this command is harmless there (no daemon consumes it).

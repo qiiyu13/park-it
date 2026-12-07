@@ -58,7 +58,8 @@ async def test_unknown_gate_and_other_alerts_are_ignored(
     client: AsyncClient, db_session: AsyncSession
 ):
     await _press("NOPE")
-    other = OperatorAlert(gate_type="out", gate_id=1, alert_type="TIMEOUT", message="x")
+    # Lane faults (TIMEOUT, PRINT_FAILED, ...) share the banner; other types don't.
+    other = OperatorAlert(gate_type="out", gate_id=1, alert_type="ABANDONED", message="x")
     db_session.add(other)
     await db_session.commit()
 
@@ -66,4 +67,4 @@ async def test_unknown_gate_and_other_alerts_are_ignored(
     assert (await client.post(f"/api/operator-alerts/{other.id}/resolve")).status_code == 404
     assert (await client.post("/api/operator-alerts/99999/resolve")).status_code == 404
     rows = (await db_session.execute(select(OperatorAlert))).scalars().all()
-    assert [r.alert_type for r in rows] == ["TIMEOUT"]
+    assert [r.alert_type for r in rows] == ["ABANDONED"]
