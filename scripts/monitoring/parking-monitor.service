@@ -1,0 +1,7 @@
+[Unit]
+Description=Parking site monitor (errors -> Telegram, uptime record)
+
+[Service]
+Type=oneshot
+ExecStart=/usr/bin/python3 /opt/parking-monitor/parking_monitor.py
+StateDirectory=parking-monitor

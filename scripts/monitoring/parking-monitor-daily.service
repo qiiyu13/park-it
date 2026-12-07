@@ -1,0 +1,7 @@
+[Unit]
+Description=Parking monitor daily report
+
+[Service]
+Type=oneshot
+ExecStart=/usr/bin/python3 /opt/parking-monitor/parking_monitor.py --daily
+StateDirectory=parking-monitor
