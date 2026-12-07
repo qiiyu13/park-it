@@ -113,11 +113,11 @@
       <DataTable :data="posList" :columns="posColumns" :loading="loadingPos" @add="openPosModal()" @edit="openPosModal" @delete="confirmDeletePos">
         <template #row-actions="{ row }">
           <button
-            class="rounded-md px-2 py-1 text-xs font-medium text-muted-foreground transition-colors hover:bg-surface-hover hover:text-foreground"
+            class="whitespace-nowrap rounded-md px-2 py-1 text-xs font-medium text-muted-foreground transition-colors hover:bg-surface-hover hover:text-foreground"
             title="Buat kunci API baru untuk booth ini"
             @click="openKeyDialog(row)"
           >
-            Buat kunci baru
+            Kunci baru
           </button>
         </template>
       </DataTable>
