@@ -9,12 +9,12 @@ from typing import Literal
 from zoneinfo import ZoneInfo
 
 from sqlalchemy import func, select, update
+from sqlalchemy.exc import IntegrityError
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from api.app.models import AreaParkir, Gate, ParkingTransaction, VehicleType
 from api.app.services.snapshot_utils import enqueue_snapshots_for_gate
 from api.app.services.tariff import (
-    DEFAULT_TARIFF_CONFIG,
     TariffConfig,
     VehicleTypeRate,
     calculate_tariff_parts,
@@ -87,8 +87,20 @@ async def create_entry_transaction(
         member_id=member_id,
         status="ACTIVE",
     )
-    db.add(tx)
-    await db.flush()
+    # generate_ticket_barcode checks then inserts; two lanes can draw the same
+    # free code in between. The partial unique index catches it — retry once
+    # with a fresh code (the barcode is only printed after commit).
+    for attempt in range(2):
+        try:
+            async with db.begin_nested():
+                db.add(tx)
+                await db.flush()
+            break
+        except IntegrityError as exc:
+            if attempt or not barcode or "uq_active_barcode" not in str(exc.orig):
+                raise
+            logger.warning("ticket_barcode_collision_retry", barcode=tx.barcode)
+            tx.barcode = await generate_ticket_barcode(db)
     await db.refresh(tx)
 
     # Enqueue entry snapshot(s) for all cameras on this gate, and keep the
@@ -166,21 +178,19 @@ async def find_active_transaction(
 
 async def get_vehicle_type_tariff_config(
     db: AsyncSession, vehicle_type_id: int | None
-) -> tuple[TariffConfig, str | None]:
+) -> tuple[TariffConfig, str]:
     """Build TariffConfig from database vehicle type rates.
 
     Returns:
-        Tuple of (TariffConfig, vehicle_type_code) or (DEFAULT_TARIFF_CONFIG, None)
-    """
-    if vehicle_type_id is None:
-        return DEFAULT_TARIFF_CONFIG, None
+        Tuple of (TariffConfig, vehicle_type_code)
 
-    result = await db.execute(
-        select(VehicleType).where(VehicleType.id == vehicle_type_id)
-    )
-    vt = result.scalar_one_or_none()
+    Raises:
+        ValueError: No (or an unknown) vehicle type. Pricing a stay with a
+            guessed tariff silently over/under-charges, so the operator picks.
+    """
+    vt = await db.get(VehicleType, vehicle_type_id) if vehicle_type_id is not None else None
     if vt is None:
-        return DEFAULT_TARIFF_CONFIG, None
+        raise ValueError("Pilih jenis kendaraan")
 
     # Build config from database rates. Pass every field through verbatim —
     # 0 means "not configured" and is handled inside the tariff engine
@@ -270,16 +280,6 @@ async def calculate_transaction_fee_parts(
     effective_vt_id = vehicle_type_id_override if vehicle_type_id_override is not None else transaction.vehicle_type_id
     config, vt_code = await get_vehicle_type_tariff_config(db, effective_vt_id)
 
-    # Default to MOBIL if no vehicle type found — log it so a broken/missing
-    # vehicle_type FK is visible instead of silently charging car rates.
-    if vt_code is None:
-        logger.warning(
-            "tariff_vehicle_type_missing",
-            transaction_id=transaction.id,
-            vehicle_type_id=effective_vt_id,
-        )
-        vt_code = "MOBIL"
-
     # Clock-skew guard: if the exit clock is behind the entry clock, clamp to a
     # zero-duration stay (fee 0) and log it instead of letting calculate_tariff
     # raise and silently fall through to a free exit.
@@ -341,6 +341,54 @@ async def _record_lost_ticket_split(
     report.operator_id = operator_id or report.operator_id
 
 
+async def _release_area_slot(db: AsyncSession, transaction: ParkingTransaction) -> None:
+    """Release one slot in the entry gate's area. GREATEST(...,0) prevents the
+    negative occupancy the legacy system was famous for when counters drift."""
+    if transaction.gate_in_id is None:
+        return
+    area_id = await db.scalar(
+        select(Gate.area_parkir_id).where(Gate.id == transaction.gate_in_id)
+    )
+    if area_id is not None:
+        await db.execute(
+            update(AreaParkir)
+            .where(AreaParkir.id == area_id)
+            .values(current=func.greatest(AreaParkir.current - 1, 0))
+        )
+
+
+async def void_transaction(
+    db: AsyncSession, transaction_id: int, reason: str
+) -> ParkingTransaction:
+    """Close an orphan ACTIVE ticket without payment (status VOID, fee 0).
+
+    For stays that will never be paid (ticket never printed, vehicle left
+    another way). Revenue reports count COMPLETED only, so VOID adds nothing.
+
+    Raises:
+        LookupError: transaction not found
+        ValueError: not ACTIVE, or an e-money deduct is in flight
+    """
+    tx = await db.get(ParkingTransaction, transaction_id, with_for_update=True)
+    if tx is None:
+        raise LookupError("Transaksi tidak ditemukan")
+    if tx.status != "ACTIVE":
+        raise ValueError(f"Hanya transaksi ACTIVE yang bisa dibatalkan (status {tx.status})")
+    if tx.payment_method == "PENDING":
+        raise ValueError("Pembayaran e-money sedang berjalan — tunggu atau batalkan di POS")
+
+    tx.status = "VOID"
+    tx.exit_time = datetime.now(UTC)
+    tx.fee = 0
+    tx.paid_amount = 0
+    note = f"VOID: {reason}"
+    tx.notes = f"{tx.notes}; {note}"[:500] if tx.notes else note[:500]
+    await _release_area_slot(db, tx)
+    await db.flush()
+    logger.info("transaction_voided", transaction_id=tx.id, reason=reason)
+    return tx
+
+
 async def complete_exit_transaction(
     db: AsyncSession,
     transaction: ParkingTransaction,
@@ -387,18 +435,7 @@ async def complete_exit_transaction(
     if transaction.is_lost_ticket:
         await _record_lost_ticket_split(db, transaction, fee, now, gate_out_id, operator_id)
 
-    # Release one slot in the entry gate's area. GREATEST(...,0) prevents the
-    # negative occupancy the legacy system was famous for when counters drift.
-    if transaction.gate_in_id is not None:
-        area_id = await db.scalar(
-            select(Gate.area_parkir_id).where(Gate.id == transaction.gate_in_id)
-        )
-        if area_id is not None:
-            await db.execute(
-                update(AreaParkir)
-                .where(AreaParkir.id == area_id)
-                .values(current=func.greatest(AreaParkir.current - 1, 0))
-            )
+    await _release_area_slot(db, transaction)
 
     await db.flush()
     await db.refresh(transaction)

@@ -18,6 +18,9 @@ class CashPaymentRequest(BaseModel):
         None, ge=0, description="Amount received from driver; omit to pay the exact fee"
     )
     vehicle_type_id: int | None = Field(None, description="Vehicle type override for tariff calculation")
+    expected_fee: int | None = Field(
+        None, ge=0, description="Fee shown to the operator; a different server fee returns 409"
+    )
 
 
 class RfidPaymentRequest(BaseModel):
@@ -100,6 +103,8 @@ class PaymentResponse(BaseModel):
     change_amount: int | None = None
     payment_method: str | None = None
     receipt_queued: bool = False
+    # True only when a receipt was due but the print queue was unreachable.
+    receipt_failed: bool = False
 
 
 class TransactionLookupResponse(BaseModel):

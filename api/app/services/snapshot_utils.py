@@ -1,5 +1,7 @@
 """Shared snapshot enqueue utilities."""
 
+import asyncio
+
 from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 
@@ -78,10 +80,11 @@ async def enqueue_snapshots_for_gate(
         if not cameras:
             return
 
-        arq_redis = await get_arq_redis()
+        # Bounded: a dead Redis must not stall the payment/entry path.
+        arq_redis = await asyncio.wait_for(get_arq_redis(), 2)
         for idx, cam in enumerate(cameras):
             cam_key = cam.get("label") or str(idx)
-            await arq_redis.enqueue_job(
+            await asyncio.wait_for(arq_redis.enqueue_job(
                 "take_snapshot",
                 gate_id=gate_code,
                 camera_url=cam["url"],
@@ -93,7 +96,7 @@ async def enqueue_snapshots_for_gate(
                 camera_auth_type=cam.get("auth_type", "none"),
                 _job_id=f"snapshot:{snapshot_type}:{transaction_id}:{cam_key}",
                 _queue_name="arq:queue:critical",
-            )
+            ), 2)
 
         logger.info(
             f"{snapshot_type}_snapshot_enqueued",
@@ -106,5 +109,5 @@ async def enqueue_snapshots_for_gate(
             f"{snapshot_type}_snapshot_enqueue_failed",
             transaction_id=transaction_id,
             gate_id=gate_code,
-            error=str(exc),
+            error=repr(exc),
         )

@@ -7,6 +7,7 @@ Business logic for processing payments at gate-out. This service:
 4. For e-money: arms a pending state for the gate; PASSTI tap result correlates by gate_id
 """
 
+import asyncio
 import json
 
 from sqlalchemy import select, text
@@ -28,6 +29,18 @@ from shared.redis import redis_client
 logger = get_logger("payment_service")
 
 EMONEY_PENDING_TTL_SECONDS = 180
+
+# Redis/ARQ enqueues must never stall a payment: bounded, and always run after
+# the DB commit (see run_exit_side_effects).
+ENQUEUE_TIMEOUT_SECONDS = 2.0
+
+
+class FeeChangedError(Exception):
+    """The fee moved between lookup and confirm; the operator must re-quote."""
+
+    def __init__(self, fee: int) -> None:
+        super().__init__(f"Tarif berubah: Rp {fee:,}".replace(",", "."))
+        self.fee = fee
 
 
 def _emoney_pending_key(gate_id: str) -> str:
@@ -149,12 +162,15 @@ async def _enqueue_print_receipt(
     *,
     unique: bool = False,
     force: bool = False,
-) -> None:
+) -> bool | None:
     """Direct ARQ enqueue of exit receipt — bypasses gate_out daemon (attended exit).
 
     Skips enqueue if the gate's receipt_printer peripheral is disabled or when
     automatic receipt printing is turned off in settings (operator then uses
     F12 in the POS to print it manually).
+
+    Returns True when queued, None when skipped by configuration, False when
+    the queue was unreachable (the POS warns the operator to reprint).
     """
     try:
         from api.app.models import Gate
@@ -164,7 +180,7 @@ async def _enqueue_print_receipt(
         gate = gate_result.scalar_one_or_none()
         if gate is None or not gate.is_peripheral_enabled("receipt_printer"):
             logger.info("receipt_print_skipped_disabled", gate_id=gate_id)
-            return
+            return None
 
         await _receipt_context(db, gate, transaction_data)
 
@@ -173,19 +189,53 @@ async def _enqueue_print_receipt(
             db, "pos_auto_print_receipt", default=True
         ):
             logger.info("receipt_print_skipped_auto_disabled", gate_id=gate_id)
-            return
+            return None
 
-        arq_redis = await get_arq_redis()
         tx_id = transaction_data.get("transaction_id")
-        await arq_redis.enqueue_job(
-            "print_receipt",
-            gate_id=gate_id,
-            transaction_data=transaction_data,
-            _job_id=None if unique else (f"receipt:{tx_id}" if tx_id else None),
-        )
+
+        async def _enqueue() -> None:
+            arq_redis = await get_arq_redis()
+            await arq_redis.enqueue_job(
+                "print_receipt",
+                gate_id=gate_id,
+                transaction_data=transaction_data,
+                _job_id=None if unique else (f"receipt:{tx_id}" if tx_id else None),
+            )
+
+        await asyncio.wait_for(_enqueue(), ENQUEUE_TIMEOUT_SECONDS)
         logger.info("receipt_job_enqueued", gate_id=gate_id, transaction_id=tx_id)
+        return True
     except Exception as e:
-        logger.error("receipt_enqueue_failed", gate_id=gate_id, error=str(e))
+        logger.error("receipt_enqueue_failed", gate_id=gate_id, error=repr(e))
+        return False
+
+
+async def run_exit_side_effects(
+    db: AsyncSession, gate_id: str, transaction_id: int, receipt: dict | None
+) -> bool | None:
+    """Queue exit snapshots + receipt. Call only AFTER the payment is committed.
+
+    Returns the receipt status from ``_enqueue_print_receipt`` (None when no
+    receipt applies).
+    """
+    await enqueue_snapshots_for_gate(db, gate_id, transaction_id, "exit")
+    if receipt is None:
+        return None
+    return await _enqueue_print_receipt(db, gate_id, receipt)
+
+
+def _receipt_data(tx, fee: int, paid_amount: int | None, method: str, **extra) -> dict:
+    return {
+        "transaction_id": tx.id,
+        "barcode": tx.barcode,
+        "plate_number": tx.plate_number,
+        "entry_time": tx.entry_time.isoformat() if tx.entry_time else None,
+        "exit_time": tx.exit_time.isoformat() if tx.exit_time else None,
+        "fee": fee,
+        "paid_amount": paid_amount,
+        "payment_method": method,
+        **extra,
+    }
 
 
 # ---------------------------------------------------------------------------
@@ -203,8 +253,12 @@ async def process_cash_payment(
     paid_amount: int | None = None,
     operator_id: int | None = None,
     vehicle_type_id: int | None = None,
+    expected_fee: int | None = None,
 ) -> dict:
     """Process a cash payment at gate-out.
+
+    Side-effect free apart from the DB: the caller commits, then passes
+    ``result["receipt"]`` to ``run_exit_side_effects``.
 
     Args:
         db: Database session
@@ -216,12 +270,14 @@ async def process_cash_payment(
         paid_amount: Amount received from driver; None = exact fee (server-computed)
         operator_id: POS operator ID
         vehicle_type_id: Vehicle type override (mixed-lane operator selection)
+        expected_fee: Fee the operator quoted (from lookup); None skips the check
 
     Returns:
-        dict with transaction, fee, change_amount
+        dict with transaction, fee, change_amount, receipt
 
     Raises:
         ValueError: If no active transaction found
+        FeeChangedError: If the fee differs from ``expected_fee``
     """
     tx = await find_active_transaction(
         db, barcode=barcode, card_number=card_number, plate_number=plate_number,
@@ -243,9 +299,11 @@ async def process_cash_payment(
         tx.vehicle_type_id = vehicle_type_id
         await db.flush()
 
-    await enqueue_snapshots_for_gate(db, gate_id, tx.id, "exit")
-
     fee = await calculate_transaction_fee(db, tx)
+    # Lookup and confirm price at different instants; a block boundary in
+    # between would charge more than the operator collected.
+    if expected_fee is not None and fee != expected_fee:
+        raise FeeChangedError(fee)
     if paid_amount is None:
         paid_amount = fee  # exact-fare payment: the server decides the amount
 
@@ -268,22 +326,6 @@ async def process_cash_payment(
         shift_id=shift.id if shift else None,
     )
 
-    # Print receipt — direct ARQ (attended exit, no gate_out daemon)
-    await _enqueue_print_receipt(
-        db,
-        gate_id,
-        {
-            "transaction_id": tx.id,
-            "barcode": tx.barcode,
-            "plate_number": tx.plate_number,
-            "entry_time": tx.entry_time.isoformat() if tx.entry_time else None,
-            "exit_time": tx.exit_time.isoformat() if tx.exit_time else None,
-            "fee": fee,
-            "paid_amount": paid_amount,
-            "payment_method": "CASH",
-        },
-    )
-
     logger.info(
         "cash_payment_processed",
         transaction_id=tx.id,
@@ -296,6 +338,7 @@ async def process_cash_payment(
         "transaction": tx,
         "fee": fee,
         "change_amount": max(0, paid_amount - fee),
+        "receipt": _receipt_data(tx, fee, paid_amount, "CASH"),
     }
 
 
@@ -324,7 +367,8 @@ async def process_rfid_payment(
         operator_id: POS operator ID
 
     Returns:
-        dict with transaction, fee=0
+        dict with transaction, fee=0. Exit snapshots are the caller's job,
+        after commit (``run_exit_side_effects`` with receipt=None).
 
     Raises:
         ValueError: If no active transaction or invalid member
@@ -345,8 +389,6 @@ async def process_rfid_payment(
     tx = await find_active_transaction(db, card_number=card_number, for_update=True)
     if tx is None:
         raise ValueError("No active transaction found for this card")
-
-    await enqueue_snapshots_for_gate(db, gate_id, tx.id, "exit")
 
     shift = await get_current_shift(db)
 
@@ -415,6 +457,9 @@ async def process_emoney_deduct(
     if tx is None:
         raise ValueError("No active transaction found for this ticket")
 
+    # Same rule as cash: a single-type lane supplies the type.
+    if vehicle_type_id is None and tx.vehicle_type_id is None:
+        vehicle_type_id = await lane_vehicle_type_id(db, gate_out_id)
     if vehicle_type_id is not None:
         tx.vehicle_type_id = vehicle_type_id
         await db.flush()
@@ -519,8 +564,17 @@ async def process_emoney_result(
     tid: str | None = None,
     transaction_id: int | None = None,
     operator_id: int | None = None,
+    record_unarmed_debit: bool = False,
 ) -> dict:
     """Process the result of an e-money deduct operation.
+
+    A SUCCESS only closes the ticket against a live arm for that transaction
+    (``process_emoney_deduct``) with the armed amount; otherwise anyone with
+    an operator login could mark a ticket paid at any amount. When the caller
+    is the booth bridge reporting a real card debit (``record_unarmed_debit``,
+    e.g. an outbox replay after the arm expired) the debit is still recorded
+    for settlement, but the ticket stays ACTIVE and the mismatch is logged
+    for refund review.
 
     Correlation: prefers the explicit ``transaction_id`` echoed back by the
     booth bridge (survives Redis pending expiry / outbox replay), falling
@@ -546,18 +600,50 @@ async def process_emoney_result(
         mid/tid: Reader identifiers from the deduct response
         transaction_id: Parking transaction armed for this deduct
         operator_id: POS operator ID
+        record_unarmed_debit: Keep a rejected SUCCESS as an EmoneyTransaction
 
     Returns:
-        dict with transaction, emoney_transaction_id, success bool
+        dict with transaction, emoney_transaction_id, success bool, and
+        ``receipt`` (for run_exit_side_effects after commit) on success
     """
-    from sqlalchemy import select
-
     from api.app.models import EmoneyTransaction, ParkingTransaction
 
     pending = await _get_emoney_pending(gate_id)
     tx_id = transaction_id or (pending["transaction_id"] if pending else None)
     if tx_id is None:
         raise ValueError("No pending e-money deduct for this gate (timeout or never armed)")
+
+    async def _record(tx, with_reader: bool) -> EmoneyTransaction:
+        reader = await _resolve_emoney_reader(db, mid, tid) if with_reader else None
+        emoney_tx = EmoneyTransaction(
+            parking_transaction_id=tx.id,
+            emoney_reader_id=reader.id if reader else None,
+            card_number=card_number,
+            card_type=card_type,
+            card_type_code=card_type_code,
+            amount_deducted=deduct_amount,
+            balance_before=balance_before,
+            balance_after=balance_after,
+            transaction_counter=transaction_counter,
+            raw_response_hex=raw_response_hex,
+            settlement_payload_hex=settlement_payload_hex or None,
+            status=status.value,
+        )
+        db.add(emoney_tx)
+        await db.flush()
+        await db.refresh(emoney_tx)
+        return emoney_tx
+
+    def _result(tx, emoney_tx, success: bool, is_intermediate: bool = False) -> dict:
+        return {
+            "transaction": tx,
+            "emoney_transaction_id": emoney_tx.id,
+            "success": success,
+            "status": emoney_tx.status,
+            "is_intermediate": is_intermediate,
+        }
+
+    success = status in (DeductStatus.SUCCESS, DeductStatus.CORRECTION_VERIFIED)
 
     # Bound the FOR UPDATE wait: if another booth-result is mid-flight on the
     # same row, fail fast instead of holding the connection (and blocking all
@@ -588,35 +674,12 @@ async def process_emoney_result(
                 emoney_transaction_id=existing.id,
                 gate_id=gate_id,
             )
-            return {
-                "transaction": tx,
-                "emoney_transaction_id": existing.id,
-                "success": existing.status == "SUCCESS",
-                "status": existing.status,
-                "is_intermediate": False,
-            }
+            return _result(tx, existing, existing.status == "SUCCESS")
         # SUCCESS landing after cash/RFID fallback: the card WAS debited.
         # Record it (settlement must collect it) and flag loudly — ops owes
-        # the driver a refund.
-        if status in (DeductStatus.SUCCESS, DeductStatus.CORRECTION_VERIFIED):
-            late_reader = await _resolve_emoney_reader(db, mid, tid)
-            emoney_tx = EmoneyTransaction(
-                parking_transaction_id=tx.id,
-                emoney_reader_id=late_reader.id if late_reader else None,
-                card_number=card_number,
-                card_type=card_type,
-                card_type_code=card_type_code,
-                amount_deducted=deduct_amount,
-                balance_before=balance_before,
-                balance_after=balance_after,
-                transaction_counter=transaction_counter,
-                raw_response_hex=raw_response_hex,
-                settlement_payload_hex=settlement_payload_hex or None,
-                status=status.value,
-            )
-            db.add(emoney_tx)
-            await db.flush()
-            await db.refresh(emoney_tx)
+        # the driver a refund. Only a hardware report (booth bridge) counts.
+        if success and record_unarmed_debit:
+            emoney_tx = await _record(tx, with_reader=True)
             await _clear_emoney_pending(gate_id)
             await _release_emoney_arm(tx.id)
             logger.error(
@@ -628,21 +691,39 @@ async def process_emoney_result(
                 deduct_amount=deduct_amount,
                 gate_id=gate_id,
             )
-            return {
-                "transaction": tx,
-                "emoney_transaction_id": emoney_tx.id,
-                "success": False,
-                "status": status.value,
-                "is_intermediate": False,
-            }
+            return _result(tx, emoney_tx, False)
         raise ValueError("Pending transaction missing or already completed")
+
+    # A SUCCESS may only close the ticket against a live arm for THIS
+    # transaction at the armed (server-computed) amount.
+    armed = pending if pending and pending.get("transaction_id") == tx.id else None
+    if success:
+        reject = None
+        if armed is None:
+            reject = "Tidak ada pembayaran e-money aktif untuk tiket ini (kedaluwarsa atau belum dimulai)"
+        elif deduct_amount != armed.get("fee"):
+            reject = f"Nominal e-money Rp {deduct_amount} tidak sama dengan tarif Rp {armed.get('fee')}"
+        if reject is not None:
+            logger.error(
+                "emoney_success_rejected",
+                transaction_id=tx.id,
+                armed_fee=armed.get("fee") if armed else None,
+                deduct_amount=deduct_amount,
+                gate_id=gate_id,
+                recorded=record_unarmed_debit,
+            )
+            if not record_unarmed_debit:
+                raise ValueError(reject)
+            # Real debit from the reader: keep it for settlement/refund review,
+            # but the ticket stays open (operator collects or escalates).
+            emoney_tx = await _record(tx, with_reader=True)
+            return _result(tx, emoney_tx, False)
 
     # Persist the card_number on the parking transaction now that we know which card paid.
     if card_number:
         tx.card_number = card_number
         await db.flush()
 
-    success = status in (DeductStatus.SUCCESS, DeductStatus.CORRECTION_VERIFIED)
     is_intermediate = status == DeductStatus.LOST_CONTACT
     is_terminal_failure = status in (
         DeductStatus.FAILED,
@@ -651,47 +732,14 @@ async def process_emoney_result(
         DeductStatus.CORRECTION_FAILED,
     )
 
-    # Server-truth fee: the amount armed at deduct time. The hardware debit
-    # (deduct_amount) is what actually left the card — they should match;
-    # a mismatch means a stale/tampered client amount and must be visible.
-    armed_fee = pending.get("fee") if pending else None
-    if armed_fee is not None and deduct_amount != armed_fee and success:
-        logger.error(
-            "emoney_fee_mismatch_armed_vs_deducted",
-            transaction_id=tx.id,
-            armed_fee=armed_fee,
-            deduct_amount=deduct_amount,
-            gate_id=gate_id,
-        )
-
-    reader = None
-    if success or is_intermediate:
-        reader = await _resolve_emoney_reader(db, mid, tid)
-
-    # Create EmoneyTransaction record
-    emoney_tx = EmoneyTransaction(
-        parking_transaction_id=tx.id,
-        emoney_reader_id=reader.id if reader else None,
-        card_number=card_number,
-        card_type=card_type,
-        card_type_code=card_type_code,
-        amount_deducted=deduct_amount,
-        balance_before=balance_before,
-        balance_after=balance_after,
-        transaction_counter=transaction_counter,
-        raw_response_hex=raw_response_hex,
-        settlement_payload_hex=settlement_payload_hex or None,
-        status=status.value,
-    )
-    db.add(emoney_tx)
-    await db.flush()
-    await db.refresh(emoney_tx)
+    emoney_tx = await _record(tx, with_reader=success or is_intermediate)
+    result = _result(tx, emoney_tx, success, is_intermediate)
 
     if success:
         shift = await get_current_shift(db)
         # Prefer gate_out_id from pending state (set at arm time) over the
         # one the booth bridge echoes back.
-        effective_gate_out_id = (pending or {}).get("gate_out_id") or gate_out_id
+        effective_gate_out_id = (armed or {}).get("gate_out_id") or gate_out_id
 
         tx = await complete_exit_transaction(
             db,
@@ -707,23 +755,12 @@ async def process_emoney_result(
 
         await _clear_emoney_pending(gate_id)
         await _release_emoney_arm(tx.id)
-        await enqueue_snapshots_for_gate(db, gate_id, tx.id, "exit")
 
-        # Attended exit: POS shows payment result, operator opens gate via booth_bridge.
-        await _enqueue_print_receipt(
-            db,
-            gate_id,
-            {
-                "transaction_id": tx.id,
-                "barcode": tx.barcode,
-                "plate_number": tx.plate_number,
-                "entry_time": tx.entry_time.isoformat() if tx.entry_time else None,
-                "exit_time": tx.exit_time.isoformat() if tx.exit_time else None,
-                "fee": deduct_amount,
-                "paid_amount": deduct_amount,
-                "payment_method": "EMONEY",
-                "balance_after": balance_after,
-            },
+        # Attended exit: POS shows payment result, operator opens gate via
+        # booth_bridge. Snapshot + receipt run after commit (caller).
+        result["transaction"] = tx
+        result["receipt"] = _receipt_data(
+            tx, deduct_amount, deduct_amount, "EMONEY", balance_after=balance_after
         )
 
         logger.info(
@@ -759,10 +796,4 @@ async def process_emoney_result(
             gate_id=gate_id,
         )
 
-    return {
-        "transaction": tx,
-        "emoney_transaction_id": emoney_tx.id,
-        "success": success,
-        "status": status.value,
-        "is_intermediate": is_intermediate,
-    }
+    return result

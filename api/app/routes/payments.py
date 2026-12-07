@@ -2,7 +2,8 @@
 
 import json
 
-from fastapi import APIRouter, Depends, Header, Request
+from fastapi import APIRouter, Depends, Header, HTTPException, Request
+from fastapi.responses import JSONResponse
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from api.app.middleware.api_key import require_api_key
@@ -21,10 +22,13 @@ from api.app.schemas.payment import (
 )
 from api.app.services.audit import log_action
 from api.app.services.payment import (
+    FeeChangedError,
+    _setting_enabled,
     process_cash_payment,
     process_emoney_deduct,
     process_emoney_result,
     process_rfid_payment,
+    run_exit_side_effects,
 )
 from api.app.services.rate_limit_booth import enforce_booth_rate_limit
 from api.app.services.transaction import (
@@ -79,6 +83,18 @@ async def _store_idempotency(idempotency_key: str | None, response: PaymentRespo
         )
     except Exception as e:
         logger.warning("idempotency_store_failed", error=str(e))
+
+
+async def _require_emoney_enabled(db: AsyncSession) -> None:
+    """E-money endpoints are off when the site disabled e-money."""
+    if not await _setting_enabled(db, "emoney_enabled", default=True):
+        raise HTTPException(status_code=403, detail="E-money tidak aktif di lokasi ini")
+
+
+def _receipt_message(base: str, receipt_status: bool | None) -> str:
+    if receipt_status is False:
+        return f"{base} Struk gagal dikirim ke printer — cetak ulang (F12)."
+    return base
 
 
 def _get_operator_id(user: dict) -> int | None:
@@ -138,28 +154,38 @@ async def cash_payment(
             paid_amount=payment.paid_amount,
             operator_id=_get_operator_id(user),
             vehicle_type_id=payment.vehicle_type_id,
+            expected_fee=payment.expected_fee,
         )
-        payment_success_total.labels(method="cash").inc()
-        resp = PaymentResponse(
-            success=True,
-            message="Payment successful. Receipt printed.",
-            transaction_id=result["transaction"].id,
-            fee=result["fee"],
-            change_amount=result["change_amount"],
-            payment_method="CASH",
-            receipt_queued=True,
+    except FeeChangedError as e:
+        await db.rollback()
+        logger.info("cash_payment_fee_changed", fee=e.fee, expected=payment.expected_fee)
+        return JSONResponse(
+            status_code=409,
+            content=PaymentResponse(success=False, message=str(e), fee=e.fee).model_dump(),
         )
-        await _audit_payment(
-            db, request, user, "CASH_PAYMENT", result["transaction"], result["fee"], "CASH"
-        )
-        await _store_idempotency(x_idempotency_key, resp)
-        return resp
     except ValueError as e:
+        await db.rollback()
         logger.warning("cash_payment_failed", error=str(e), gate_id=payment.gate_id)
-        return PaymentResponse(
-            success=False,
-            message=str(e),
-        )
+        return PaymentResponse(success=False, message=str(e))
+
+    tx = result["transaction"]
+    await _audit_payment(db, request, user, "CASH_PAYMENT", tx, result["fee"], "CASH")
+    # Money is final before anything outside the DB happens (receipt, cache).
+    await db.commit()
+    payment_success_total.labels(method="cash").inc()
+    receipt = await run_exit_side_effects(db, payment.gate_id, tx.id, result.get("receipt"))
+    resp = PaymentResponse(
+        success=True,
+        message=_receipt_message("Pembayaran berhasil.", receipt),
+        transaction_id=tx.id,
+        fee=result["fee"],
+        change_amount=result["change_amount"],
+        payment_method="CASH",
+        receipt_queued=receipt is True,
+        receipt_failed=receipt is False,
+    )
+    await _store_idempotency(x_idempotency_key, resp)
+    return resp
 
 
 @router.post("/rfid", response_model=PaymentResponse)
@@ -184,26 +210,26 @@ async def rfid_payment(
             card_number=payment.card_number,
             operator_id=_get_operator_id(user),
         )
-        payment_success_total.labels(method="rfid").inc()
-        resp = PaymentResponse(
-            success=True,
-            message="RFID payment successful",
-            transaction_id=result["transaction"].id,
-            fee=0,
-            change_amount=0,
-            payment_method="RFID_MEMBER",
-        )
-        await _audit_payment(
-            db, request, user, "RFID_PAYMENT", result["transaction"], 0, "RFID_MEMBER"
-        )
-        await _store_idempotency(x_idempotency_key, resp)
-        return resp
     except ValueError as e:
+        await db.rollback()
         logger.warning("rfid_payment_failed", error=str(e), gate_id=payment.gate_id)
-        return PaymentResponse(
-            success=False,
-            message=str(e),
-        )
+        return PaymentResponse(success=False, message=str(e))
+
+    tx = result["transaction"]
+    await _audit_payment(db, request, user, "RFID_PAYMENT", tx, 0, "RFID_MEMBER")
+    await db.commit()
+    payment_success_total.labels(method="rfid").inc()
+    await run_exit_side_effects(db, payment.gate_id, tx.id, None)
+    resp = PaymentResponse(
+        success=True,
+        message="RFID payment successful",
+        transaction_id=tx.id,
+        fee=0,
+        change_amount=0,
+        payment_method="RFID_MEMBER",
+    )
+    await _store_idempotency(x_idempotency_key, resp)
+    return resp
 
 
 @router.post("/emoney/deduct", response_model=PaymentResponse)
@@ -214,6 +240,7 @@ async def emoney_deduct(
     user: dict = Depends(require_operator),
 ) -> PaymentResponse:
     """Initiate e-money deduct. Daemon will publish result via Pub/Sub."""
+    await _require_emoney_enabled(db)
     payment_attempts_total.labels(method="emoney").inc()
     try:
         result = await process_emoney_deduct(
@@ -233,6 +260,7 @@ async def emoney_deduct(
             payment_method="PENDING",
         )
     except ValueError as e:
+        await db.rollback()
         logger.warning("emoney_deduct_failed", error=str(e), gate_id=payment.gate_id)
         return PaymentResponse(
             success=False,
@@ -240,14 +268,14 @@ async def emoney_deduct(
         )
 
 
-@router.post("/emoney/result", response_model=PaymentResponse)
-async def emoney_result(
+async def _handle_emoney_result(
+    db: AsyncSession,
     request: Request,
     result: EmoneyResultRequest,
-    db: AsyncSession = Depends(get_db, scope="function"),
-    user: dict = Depends(require_operator),
+    user: dict | None,
 ) -> PaymentResponse:
-    """Process e-money deduct result (called by event handler or manually)."""
+    """Shared body of the POS (operator) and booth-bridge (API key) result calls."""
+    await _require_emoney_enabled(db)
     try:
         status_enum = DeductStatus(result.status)
     except ValueError:
@@ -274,31 +302,46 @@ async def emoney_result(
             card_type_code=result.card_type_code,
             mid=result.mid,
             tid=result.tid,
-            operator_id=_get_operator_id(user),
-        )
-        if proc_result["success"]:
-            await _audit_payment(
-                db,
-                request,
-                user,
-                "EMONEY_PAYMENT",
-                proc_result["transaction"],
-                result.deduct_amount,
-                "EMONEY",
-            )
-        return PaymentResponse(
-            success=proc_result["success"],
-            message="E-money payment processed" if proc_result["success"] else "E-money payment failed",
-            transaction_id=proc_result["transaction"].id,
-            fee=result.deduct_amount if proc_result["success"] else None,
-            payment_method="EMONEY" if proc_result["success"] else None,
+            operator_id=_get_operator_id(user) if user else None,
+            # Only the bridge reports real card debits worth keeping when
+            # they can't close the ticket (expired arm / amount mismatch).
+            record_unarmed_debit=user is None,
         )
     except ValueError as e:
+        await db.rollback()
         logger.warning("emoney_result_failed", error=str(e), gate_id=result.gate_id)
-        return PaymentResponse(
-            success=False,
-            message=str(e),
+        return PaymentResponse(success=False, message=str(e))
+
+    success = proc_result["success"]
+    tx = proc_result["transaction"]
+    if success:
+        await _audit_payment(
+            db, request, user, "EMONEY_PAYMENT", tx, result.deduct_amount, "EMONEY"
         )
+    await db.commit()
+    receipt = None
+    if proc_result.get("receipt") is not None:
+        receipt = await run_exit_side_effects(db, result.gate_id, tx.id, proc_result["receipt"])
+    return PaymentResponse(
+        success=success,
+        message="E-money payment processed" if success else "E-money payment failed",
+        transaction_id=tx.id,
+        fee=result.deduct_amount if success else None,
+        payment_method="EMONEY" if success else None,
+        receipt_queued=receipt is True,
+        receipt_failed=receipt is False,
+    )
+
+
+@router.post("/emoney/result", response_model=PaymentResponse)
+async def emoney_result(
+    request: Request,
+    result: EmoneyResultRequest,
+    db: AsyncSession = Depends(get_db, scope="function"),
+    user: dict = Depends(require_operator),
+) -> PaymentResponse:
+    """Process e-money deduct result (POS confirm after the bridge reported SUCCESS)."""
+    return await _handle_emoney_result(db, request, result, user)
 
 
 @router.post("/rfid/booth", response_model=PaymentResponse)
@@ -319,21 +362,24 @@ async def rfid_booth(
             card_number=payment.card_number,
             operator_id=None,
         )
-        payment_success_total.labels(method="rfid").inc()
-        await _audit_payment(
-            db, request, None, "RFID_PAYMENT", result["transaction"], 0, "RFID_MEMBER"
-        )
-        return PaymentResponse(
-            success=True,
-            message="RFID payment successful",
-            transaction_id=result["transaction"].id,
-            fee=0,
-            change_amount=0,
-            payment_method="RFID_MEMBER",
-        )
     except ValueError as e:
+        await db.rollback()
         logger.warning("rfid_booth_failed", error=str(e), gate_id=payment.gate_id)
         return PaymentResponse(success=False, message=str(e))
+
+    tx = result["transaction"]
+    await _audit_payment(db, request, None, "RFID_PAYMENT", tx, 0, "RFID_MEMBER")
+    await db.commit()
+    payment_success_total.labels(method="rfid").inc()
+    await run_exit_side_effects(db, payment.gate_id, tx.id, None)
+    return PaymentResponse(
+        success=True,
+        message="RFID payment successful",
+        transaction_id=tx.id,
+        fee=0,
+        change_amount=0,
+        payment_method="RFID_MEMBER",
+    )
 
 
 @router.post("/emoney/booth-result", response_model=PaymentResponse)
@@ -345,54 +391,7 @@ async def emoney_booth_result(
 ) -> PaymentResponse:
     """Process e-money deduct result from booth bridge (machine-to-machine)."""
     await enforce_booth_rate_limit(result.gate_id)
-    try:
-        status_enum = DeductStatus(result.status)
-    except ValueError:
-        return PaymentResponse(
-            success=False,
-            message=f"Invalid deduct status: {result.status}",
-        )
-
-    try:
-        proc_result = await process_emoney_result(
-            db,
-            gate_id=result.gate_id,
-            gate_out_id=result.gate_out_id,
-            transaction_id=result.transaction_id,
-            card_number=result.card_number,
-            status=status_enum,
-            deduct_amount=result.deduct_amount,
-            balance_before=result.balance_before,
-            balance_after=result.balance_after,
-            transaction_counter=result.transaction_counter,
-            raw_response_hex=result.raw_response_hex,
-            settlement_payload_hex=result.settlement_payload_hex,
-            card_type=result.card_type,
-            card_type_code=result.card_type_code,
-            mid=result.mid,
-            tid=result.tid,
-            operator_id=None,
-        )
-        if proc_result["success"]:
-            await _audit_payment(
-                db,
-                request,
-                None,
-                "EMONEY_PAYMENT",
-                proc_result["transaction"],
-                result.deduct_amount,
-                "EMONEY",
-            )
-        return PaymentResponse(
-            success=proc_result["success"],
-            message="E-money payment processed" if proc_result["success"] else "E-money payment failed",
-            transaction_id=proc_result["transaction"].id,
-            fee=result.deduct_amount if proc_result["success"] else None,
-            payment_method="EMONEY" if proc_result["success"] else None,
-        )
-    except ValueError as e:
-        logger.warning("emoney_booth_result_failed", error=str(e), gate_id=result.gate_id)
-        return PaymentResponse(success=False, message=str(e))
+    return await _handle_emoney_result(db, request, result, None)
 
 
 @router.post("/lookup", response_model=TransactionLookupResponse)
@@ -417,7 +416,10 @@ async def lookup_transaction(
     vt_id = lookup.vehicle_type_id
     if vt_id is None and tx.vehicle_type_id is None:
         vt_id = await lane_vehicle_type_id(db, lookup.gate_out_id)
-    fee = await calculate_transaction_fee(db, tx, vehicle_type_id_override=vt_id)
+    try:
+        fee: int | None = await calculate_transaction_fee(db, tx, vehicle_type_id_override=vt_id)
+    except ValueError:
+        fee = None  # mixed lane, no type picked yet: the POS asks for one
 
     return TransactionLookupResponse(
         found=True,
@@ -446,9 +448,13 @@ async def calculate_fee_endpoint(
 
     tx = await db.get(ParkingTransaction, req.transaction_id)
     if tx is None or tx.status != "ACTIVE":
-        from fastapi import HTTPException
         raise HTTPException(status_code=404, detail="Active transaction not found")
 
-    fee = await calculate_transaction_fee(db, tx, vehicle_type_id_override=req.vehicle_type_id)
+    try:
+        fee = await calculate_transaction_fee(
+            db, tx, vehicle_type_id_override=req.vehicle_type_id
+        )
+    except ValueError as e:
+        raise HTTPException(status_code=400, detail=str(e)) from e
     effective_vt_id = req.vehicle_type_id if req.vehicle_type_id is not None else tx.vehicle_type_id
     return CalculateFeeResponse(fee=fee, vehicle_type_id=effective_vt_id)

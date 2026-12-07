@@ -195,7 +195,8 @@ class TestLookupTransaction:
         data = response.json()
         assert data["found"] is True
         assert data["transaction"]["barcode"] == "RT100"
-        assert data["fee"] is not None
+        # No vehicle type on the ticket and no lane default: priced once picked.
+        assert data["fee"] is None
 
     async def test_lookup_not_found(self, client: AsyncClient):
         response = await client.post("/api/payments/lookup", json={
@@ -206,3 +207,38 @@ class TestLookupTransaction:
         data = response.json()
         assert data["found"] is False
         assert data["transaction"] is None
+
+
+class TestCashPaymentSafety:
+    @patch("api.app.routes.payments.process_cash_payment")
+    async def test_fee_changed_returns_409_with_new_fee(self, mock_process, client: AsyncClient):
+        from api.app.services.payment import FeeChangedError
+
+        mock_process.side_effect = FeeChangedError(7000)
+        response = await client.post("/api/payments/cash", json={
+            "gate_id": "gate-out-1", "gate_out_id": 1, "barcode": "RT100", "expected_fee": 5000,
+        })
+        assert response.status_code == 409
+        data = response.json()
+        assert data["success"] is False
+        assert data["fee"] == 7000
+        assert data["message"] == "Tarif berubah: Rp 7.000"
+        assert mock_process.call_args.kwargs["expected_fee"] == 5000
+
+    @patch("api.app.routes.payments.run_exit_side_effects")
+    @patch("api.app.routes.payments.process_cash_payment")
+    async def test_receipt_queue_down_is_reported(
+        self, mock_process, mock_side, client: AsyncClient, sample_transaction: ParkingTransaction
+    ):
+        mock_process.return_value = {
+            "transaction": sample_transaction, "fee": 5000, "change_amount": 0, "receipt": {},
+        }
+        mock_side.return_value = False
+        response = await client.post("/api/payments/cash", json={
+            "gate_id": "gate-out-1", "gate_out_id": 1, "barcode": "RT100",
+        })
+        data = response.json()
+        assert data["success"] is True
+        assert data["receipt_queued"] is False
+        assert data["receipt_failed"] is True
+        assert "cetak ulang" in data["message"]

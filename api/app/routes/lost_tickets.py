@@ -112,7 +112,12 @@ async def quote(
         vehicle_type_id=await _vehicle_type(db, data),
         is_lost_ticket=True,
     )
-    tariff, penalty = await calculate_transaction_fee_parts(db, probe)
+    try:
+        tariff, penalty = await calculate_transaction_fee_parts(db, probe)
+        total: int | None = tariff + penalty
+    except ValueError:
+        # No vehicle type yet (mixed lane): the form shows "—" until one is picked.
+        tariff = penalty = total = None
     return {
         "matched": match is not None,
         "transaction_id": match.id if match else None,
@@ -121,7 +126,7 @@ async def quote(
         "default_entry_time": (await default_entry_time(db)).isoformat(),
         "tariff": tariff,
         "penalty": penalty,
-        "total": tariff + penalty,
+        "total": total,
     }
 
 

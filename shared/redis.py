@@ -196,6 +196,10 @@ async def get_arq_redis(queue_name: str = "arq:queue:critical") -> Any:
                     port=settings.redis_port,
                     database=settings.redis_db,
                     password=settings.redis_password or None,
+                    # Fail fast when Redis is down: the default 5 retries x 1s
+                    # stalled cash payments; callers retry on the next job.
+                    conn_timeout=2,
+                    conn_retries=0,
                 ),
                 default_queue_name=queue_name,
             )

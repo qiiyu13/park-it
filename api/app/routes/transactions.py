@@ -3,15 +3,17 @@
 from datetime import date, datetime, time, timedelta
 from zoneinfo import ZoneInfo
 
-from fastapi import APIRouter, Depends, Query
-from pydantic import BaseModel
+from fastapi import APIRouter, Depends, HTTPException, Query, Request
+from pydantic import BaseModel, Field
 from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 from sqlalchemy.orm import selectinload
 
-from api.app.middleware.auth import require_operator
+from api.app.middleware.auth import require_admin, require_operator
 from api.app.models.parking_transaction import ParkingTransaction
 from api.app.schemas.transaction import TransactionListItem
+from api.app.services.audit import log_action
+from api.app.services.transaction import void_transaction
 from api.app.utils.pagination import PaginationParams, paginated_list
 from api.database import get_db
 from shared.config import get_settings
@@ -108,8 +110,6 @@ async def get_transaction(
     current_user: dict = Depends(require_operator),
 ) -> TransactionListItem:
     """Get transaction by ID."""
-    from fastapi import HTTPException, status
-
     result = await db.execute(
         select(ParkingTransaction)
         .options(
@@ -123,5 +123,39 @@ async def get_transaction(
     )
     tx = result.scalar_one_or_none()
     if tx is None:
-        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Transaction not found")
+        raise HTTPException(status_code=404, detail="Transaction not found")
     return TransactionListItem.model_validate(tx)
+
+
+class VoidRequest(BaseModel):
+    reason: str = Field(..., min_length=3, max_length=200)
+
+
+@router.post("/{tx_id}/void")
+async def void_ticket(
+    tx_id: int,
+    data: VoidRequest,
+    request: Request,
+    db: AsyncSession = Depends(get_db, scope="function"),
+    current_user: dict = Depends(require_admin),
+) -> dict:
+    """Admin: close an orphan ACTIVE ticket without payment (audited)."""
+    reason = data.reason.strip()
+    try:
+        tx = await void_transaction(db, tx_id, reason)
+    except LookupError as e:
+        raise HTTPException(status_code=404, detail=str(e)) from e
+    except ValueError as e:
+        raise HTTPException(status_code=409, detail=str(e)) from e
+    await log_action(
+        db,
+        action="TRANSACTION_VOID",
+        user_id=int(current_user["sub"]) if current_user.get("sub") else None,
+        username=current_user.get("username"),
+        entity_type="ParkingTransaction",
+        entity_id=str(tx.id),
+        details={"reason": reason, "barcode": tx.barcode, "plate_number": tx.plate_number},
+        ip_address=request.client.host if request.client else None,
+        user_agent=request.headers.get("user-agent"),
+    )
+    return {"success": True, "transaction_id": tx.id, "status": tx.status}
