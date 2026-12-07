@@ -374,6 +374,8 @@ cat > "$SERVICE_FILE" <<EOF
 [Unit]
 Description=Parking Booth Bridge — ${BOOTH_NAME}
 After=network.target
+# Never give up restarting (default: stop after 5 starts in 10 s).
+StartLimitIntervalSec=0
 
 [Service]
 Type=simple

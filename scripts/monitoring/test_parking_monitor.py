@@ -12,3 +12,20 @@ def test_classify():
     assert SYSTEMD_FAIL.search("Main process exited, code=killed, status=9/KILL")
     assert not SYSTEMD_FAIL.search("Main process exited, code=exited, status=0/SUCCESS")
     assert SYSTEMD_FAIL.search("parking-api.service: Failed with result 'exit-code'.")
+
+
+def test_health_ok_parses_status(monkeypatch):
+    import io
+
+    from scripts.monitoring import parking_monitor
+
+    class _Resp(io.BytesIO):
+        status = 200
+
+    for body, expected in [
+        (b'{"status": "ok"}', True),
+        (b'{"status": "degraded", "checks": {}}', False),
+        (b"<html>bad gateway</html>", False),
+    ]:
+        monkeypatch.setattr(parking_monitor.urllib.request, "urlopen", lambda *a, b=body, **k: _Resp(b))
+        assert parking_monitor.health_ok("http://x/api/health?detailed=true") is expected

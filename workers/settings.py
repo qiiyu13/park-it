@@ -31,7 +31,9 @@ class CriticalWorkerSettings:
     queue_name = "arq:queue:critical"
 
     functions = [
-        func("workers.critical.print_worker.print_ticket", name="print_ticket"),
+        # One try only: a ticket replayed after a worker crash would print
+        # for the next car. _retry_or_alert alerts the POS instead.
+        func("workers.critical.print_worker.print_ticket", name="print_ticket", max_tries=1),
         func("workers.critical.print_worker.print_receipt", name="print_receipt"),
         func("workers.critical.print_worker.print_shift_slip", name="print_shift_slip"),
         func("workers.critical.snapshot_worker.take_snapshot", name="take_snapshot"),
@@ -58,8 +60,11 @@ class BackgroundWorkerSettings:
         func("workers.background.settlement_uploader.upload_settlement_job", name="upload_settlement_job"),
         func("workers.background.settlement_uploader.poll_settlement_responses", name="poll_settlement_responses"),
         func("workers.background.settlement_uploader.retry_stalled_settlements", name="retry_stalled_settlements"),
-        func("workers.background.cleanup_worker.cleanup_old_sessions", name="cleanup_old_sessions"),
         func("workers.background.cleanup_worker.cleanup_old_snapshots", name="cleanup_old_snapshots"),
+        func(
+            "workers.background.cleanup_worker.enforce_snapshot_disk_limit",
+            name="enforce_snapshot_disk_limit",
+        ),
         func("workers.background.cleanup_worker.timeout_pending_payments", name="timeout_pending_payments"),
         func("workers.background.notification_worker.send_telegram_alert", name="send_telegram_alert"),
         func("workers.background.heartbeat_watcher.check_gate_heartbeats", name="check_gate_heartbeats"),
@@ -97,21 +102,19 @@ class BackgroundWorkerSettings:
             name="retry_stalled_settlements",
             minute={7, 37},
         ),
-        # Cleanup old data daily at 3 AM
-        cron(
-            "workers.background.cleanup_worker.cleanup_old_sessions",
-            name="cleanup_old_sessions",
-            hour=3,
-            minute=0,
-        ),
-        # Snapshot retention was implemented but never scheduled — the job is
-        # now registered (30 min after session cleanup so the two don't
-        # contend for the same rows).
+        # Parking transactions are never deleted: revenue/tax reports need
+        # every year. Only snapshots (images) are pruned.
         cron(
             "workers.background.cleanup_worker.cleanup_old_snapshots",
             name="cleanup_old_snapshots",
             hour=3,
             minute=30,
+        ),
+        # Hourly disk-pressure guard: a full disk stops Postgres and Redis.
+        cron(
+            "workers.background.cleanup_worker.enforce_snapshot_disk_limit",
+            name="enforce_snapshot_disk_limit",
+            minute=45,
         ),
         # Timeout stuck PENDING e-money payments every 5 minutes
         cron(

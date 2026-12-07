@@ -8,6 +8,7 @@ Supports three print modes per gate:
 
 from __future__ import annotations
 
+import asyncio
 from typing import Any
 
 from arq import Retry
@@ -16,6 +17,8 @@ from shared.config import get_settings
 from shared.logging import get_logger
 
 logger = get_logger("print_worker")
+
+NETWORK_PRINTER_TIMEOUT_S = 3
 
 
 def _probe_network_printer(ip: str | None, port: int | None = 9100, timeout: float = 1.0) -> bool:
@@ -63,14 +66,13 @@ def _probe_serial_device(device: str | None) -> bool:
 async def _retry_or_alert(ctx: dict[str, Any], gate_id: str, kind: str, error: str) -> dict[str, str]:
     """Retry the print job, or on the final attempt raise an operator alert.
 
-    ARQ caps attempts at ``max_tries``. Re-raising ``Retry`` on the last attempt
-    would let the job die silently — the operator never learns the ticket/receipt
-    didn't come out. On the final try we instead publish a ``print_failed_alert``
-    event (POS listens) so the operator can reprint manually, and return a failed
-    result so the job ends cleanly.
+    Entry tickets never retry: a ticket printed 5-10 s late comes out for the
+    next car in the lane. Receipts and shift slips get one retry. On the final
+    try we publish a ``print_failed_alert`` event (POS listens) so the operator
+    can reprint manually, and return a failed result so the job ends cleanly.
     """
     job_try = ctx.get("job_try", 1)
-    max_tries = ctx.get("max_tries", 3)
+    max_tries = 1 if kind == "ticket" else 2
     if job_try < max_tries:
         raise Retry(defer=job_try * 5)
 
@@ -91,7 +93,7 @@ async def _retry_or_alert(ctx: dict[str, Any], gate_id: str, kind: str, error: s
             )
         except Exception as e:
             logger.error("print_alert_publish_failed", gate_id=gate_id, error=str(e))
-    return {"status": "failed", "message": f"{kind} print failed after {max_tries} attempts", "error": error}
+    return {"status": "failed", "message": f"{kind} print failed after {job_try} attempts", "error": error}
 
 
 def _mock_write(gate_id: str, kind: str, escpos_data: bytes) -> str:
@@ -337,7 +339,9 @@ async def _deliver(escpos_data: bytes, mode: str, print_config: dict[str, Any]) 
     if mode == "BOOTH":
         await _queue_booth_print(escpos_data, print_config)
     else:
-        _send_escpos(escpos_data, mode, print_config)
+        # Blocking socket/serial I/O: keep it off the event loop so one dead
+        # printer cannot freeze every other print/snapshot job.
+        await asyncio.to_thread(_send_escpos, escpos_data, mode, print_config)
 
 
 def _send_escpos(escpos_data: bytes, mode: str, print_config: dict[str, Any]) -> None:
@@ -897,7 +901,8 @@ async def print_ticket(
         if mode == "USB":
             if not location_name:
                 location_name = await _get_site_name()
-            _print_ticket_via_usb_printer(
+            await asyncio.to_thread(
+                _print_ticket_via_usb_printer,
                 device=print_config.get("printer_device") or "/dev/usb/lp0",
                 barcode=barcode,
                 gate_name=gate_name,
@@ -908,7 +913,8 @@ async def print_ticket(
         elif mode == "NETWORK":
             if not location_name:
                 location_name = await _get_site_name()
-            _print_ticket_via_network_printer(
+            await asyncio.to_thread(
+                _print_ticket_via_network_printer,
                 host=print_config.get("printer_ip_address") or "",
                 port=print_config.get("printer_port") or 9100,
                 barcode=barcode,
@@ -925,7 +931,7 @@ async def print_ticket(
                 "entry controller is owned by the gate daemon; worker will not open it"
             )
         elif mode == "SERIAL":
-            _print_via_serial(escpos_data, print_config)
+            await asyncio.to_thread(_print_via_serial, escpos_data, print_config)
         else:
             raise ValueError(f"Unknown print mode: {mode}")
 
@@ -1046,7 +1052,8 @@ def _print_via_network(escpos_data: bytes, config: dict[str, Any]) -> None:
     except ImportError:
         raise ImportError("python-escpos is required for network printing. Install with: pip install python-escpos")
 
-    printer = Network(ip, port=port)
+    # escpos default timeout is 60 s; an unplugged printer would hang the job.
+    printer = Network(ip, port=port, timeout=NETWORK_PRINTER_TIMEOUT_S)
     try:
         printer._raw(escpos_data)
         printer.close()
@@ -1166,7 +1173,7 @@ def _print_ticket_via_network_printer(
         except ValueError:
             pass
 
-    p = Network(host, port=port or 9100)
+    p = Network(host, port=port or 9100, timeout=NETWORK_PRINTER_TIMEOUT_S)
     try:
         _ticket_escpos_sequence(
             p,

@@ -152,7 +152,13 @@ sudo systemctl enable --now parking-daemon-gate-in@GIN-02
 ```bash
 curl http://localhost/api/health
 # Expected: {"status":"ok"}
+curl 'http://localhost/api/health?detailed=true'
+# Also checks Postgres + Redis; "status":"degraded" when either is down
 ```
+
+The installer also installs the site monitor (`scripts/monitoring`, 1-minute timer) with
+`HEALTH_URL=http://127.0.0.1/api/health?detailed=true`. Put the Telegram bot token and chat id
+in `/etc/parking/monitor.env`, then test: `sudo python3 /opt/parking-monitor/parking_monitor.py --test`.
 
 ### 5. Change Default Passwords
 
@@ -205,15 +211,27 @@ sudo systemctl restart parking-api parking-worker-critical parking-worker-bg
 ```
 
 ### Backup Database
+`parking-backup.timer` dumps nightly at 01:00 to `/var/lib/parking-backups/parking_YYYYMMDD_HHMMSS.dump`
+(pg_dump custom format, verified with `pg_restore --list`, kept 30 days). Run one now:
 ```bash
-DATE=$(date +%Y%m%d_%H%M%S)
-sudo -u postgres pg_dump parking | gzip > /backup/parking_${DATE}.sql.gz
+sudo systemctl start parking-backup.service && journalctl -u parking-backup -n 20
 ```
+
+Same-disk backups die with the disk. Copy each backup off the box by adding one or both to
+`/opt/parking-system-v2/.env`:
+```bash
+BACKUP_COPY_DIR=/media/usb-backup          # mounted USB disk, writable by user parking
+BACKUP_RSYNC_TARGET=backup@booth1:/srv/parking-backups/   # ssh key in /home/parking/.ssh, no passphrase
+```
+A failed copy (USB not mounted, ssh refused) fails the unit, and the site monitor alerts.
 
 ### Restore Database
 ```bash
-gunzip < /backup/parking_YYYYMMDD_HHMMSS.sql.gz | sudo -u postgres psql -d parking
+sudo systemctl stop parking-api parking-events parking-worker-critical parking-worker-bg
+sudo -u postgres pg_restore --clean --if-exists -d parking /var/lib/parking-backups/parking_YYYYMMDD_HHMMSS.dump
+sudo systemctl start parking-api parking-events parking-worker-critical parking-worker-bg
 ```
+`pg_restore` reads the `.dump` file directly (no gunzip, no psql).
 
 ---
 

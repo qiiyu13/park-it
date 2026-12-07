@@ -98,41 +98,8 @@ export const useAuthStore = defineStore('auth', () => {
     }
   }
 
-  /**
-   * Refresh access token using refresh cookie.
-   */
-  async function refreshToken() {
-    try {
-      await fetchApi('/api/auth/refresh', { method: 'POST' })
-      return true
-    } catch {
-      user.value = devFallbackUser()
-      return false
-    }
-  }
-
-  /**
-   * Initialize auth state on app startup.
-   */
-  async function initAuth() {
-    try {
-      await fetchUser()
-    } catch (err) {
-      // Access token may be expired — try refreshing
-      if (err?.status === 401) {
-        const refreshed = await refreshToken()
-        if (refreshed) {
-          try {
-            await fetchUser()
-            return
-          } catch {
-            // Refresh succeeded but user fetch failed — give up
-          }
-        }
-      }
-      user.value = devFallbackUser()
-    }
-  }
+  // Token refresh lives in useApi (one shared in-flight refresh on any 401,
+  // /api/auth/me included), so the store needs no refresh/init actions.
 
   return {
     user,
@@ -144,7 +111,5 @@ export const useAuthStore = defineStore('auth', () => {
     login,
     fetchUser,
     logout,
-    refreshToken,
-    initAuth,
   }
 })

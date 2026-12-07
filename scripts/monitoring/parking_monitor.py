@@ -18,7 +18,8 @@ Each run:
 Config: /etc/parking/monitor.env (KEY=VALUE)
   TELEGRAM_BOT_TOKEN, TELEGRAM_CHAT_ID  where alerts go (unset: log only)
   SITE_NAME     label in messages (default: hostname)
-  HEALTH_URL    API health URL, server PCs only (e.g. http://127.0.0.1/api/health)
+  HEALTH_URL    API health URL, server PCs only
+                (http://127.0.0.1/api/health?detailed=true also checks DB + Redis)
   IGNORE_EVENTS comma-separated log events to not alert on
 """
 
@@ -131,9 +132,10 @@ def failed_units() -> list[str]:
 
 
 def health_ok(url: str) -> bool:
+    """200 and JSON status ok: ?detailed=true answers 200 "degraded" when DB/Redis is down."""
     try:
         with urllib.request.urlopen(url, timeout=10) as r:
-            return r.status == 200
+            return r.status == 200 and json.load(r).get("status") in ("ok", "healthy")
     except Exception:  # noqa: BLE001
         return False
 
@@ -174,7 +176,7 @@ def run_minutely(env: dict[str, str], site: str) -> None:
     if env.get("HEALTH_URL"):
         up = health_ok(env["HEALTH_URL"])
         if not up and due(state, "health", now):
-            problems.append(f"API DOWN {env['HEALTH_URL']} not answering 200")
+            problems.append(f"API DOWN {env['HEALTH_URL']} not answering 200 / status ok")
         if up and state.pop("health", None):
             problems.append("API back up")
     up = up and not failed_units()

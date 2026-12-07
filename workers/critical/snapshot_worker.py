@@ -2,6 +2,7 @@
 
 import json
 import os
+import uuid
 from datetime import datetime
 from pathlib import Path
 
@@ -75,9 +76,11 @@ async def take_snapshot(
         snapshot_jobs_total.labels(snapshot_type=snapshot_type, result="failure").inc()
         return {"status": "error", "message": "Snapshot capture failed"}
 
-    timestamp = datetime.now().strftime("%Y%m%d_%H%M%S")
+    # Milliseconds + short uuid: two cars (or retries) in the same second
+    # used to overwrite each other's image.
+    timestamp = datetime.now().strftime("%Y%m%d_%H%M%S_%f")[:-3]
     label_part = f"_{camera_label}" if camera_label else ""
-    filename = f"{gate_id}_{snapshot_type}{label_part}_{timestamp}.jpg"
+    filename = f"{gate_id}_{snapshot_type}{label_part}_{timestamp}_{uuid.uuid4().hex[:6]}.jpg"
     filepath = SNAPSHOT_DIR / filename
 
     try:

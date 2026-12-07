@@ -1,6 +1,8 @@
 #!/bin/bash
 # Install the site monitor on this PC. Run as root from this directory.
 #   sudo ./install.sh [HEALTH_URL]   (HEALTH_URL only on the server PC)
+#   server: sudo ./install.sh 'http://127.0.0.1/api/health?detailed=true'  (checks DB + Redis too)
+# The installer roles run this; it keeps an existing /etc/parking/monitor.env.
 set -euo pipefail
 cd "$(dirname "$0")"
 install -D -m 755 parking_monitor.py /opt/parking-monitor/parking_monitor.py
