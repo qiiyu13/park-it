@@ -9,8 +9,8 @@ Two responsibilities live here:
 2. **Poll** the bank's response files (``<basename>.OK`` / ``.NOK``) and
    reconcile per-transaction status onto the EmoneyTransaction rows.
 
-Configuration is read from shared.config.Settings; see the
-``settlement_sftp_*`` keys.
+SFTP target: the settlement's e-money reader (``emoney_readers.sftp_*``) when
+it has ``sftp_host`` set, else shared.config.Settings ``settlement_sftp_*``.
 """
 
 from __future__ import annotations
@@ -250,6 +250,46 @@ async def fetch_response_file(
     return None, None
 
 
+async def _sftp_target(db: Any, settlement_id: int, settings: Any) -> dict[str, Any] | None:
+    """SFTP kwargs for a settlement: its reader's sftp_* if set, else global.
+
+    Returns None when neither has a host. ``response_dir`` is popped by the
+    caller. Port, timeout and known_hosts are always global.
+    """
+    from sqlalchemy import select
+
+    from api.app.models.emoney_reader import EmoneyReader
+    from api.app.models.emoney_transaction import EmoneyTransaction
+
+    # One file per reader (settlement_worker), so any linked row names it.
+    reader = (
+        await db.execute(
+            select(EmoneyReader)
+            .join(EmoneyTransaction, EmoneyTransaction.emoney_reader_id == EmoneyReader.id)
+            .where(EmoneyTransaction.settlement_batch_id == settlement_id)
+            .limit(1)
+        )
+    ).scalar_one_or_none()
+    target = {
+        "host": settings.settlement_sftp_host,
+        "port": settings.settlement_sftp_port,
+        "username": settings.settlement_sftp_username,
+        "key_path": settings.settlement_sftp_key_path,
+        "known_hosts": settings.settlement_sftp_known_hosts or None,
+        "remote_dir": settings.settlement_sftp_remote_dir,
+        "response_dir": settings.settlement_sftp_response_dir,
+        "connect_timeout": settings.settlement_sftp_connect_timeout,
+    }
+    if reader is not None and reader.sftp_host:
+        target["host"] = reader.sftp_host
+        target["username"] = reader.sftp_username or target["username"]
+        target["key_path"] = reader.sftp_key_path or target["key_path"]
+        # The reader has one path: files go there and responses come back there.
+        if reader.sftp_remote_path:
+            target["remote_dir"] = target["response_dir"] = reader.sftp_remote_path
+    return target if target["host"] else None
+
+
 # ---------------------------------------------------------------------------
 # ARQ jobs
 # ---------------------------------------------------------------------------
@@ -270,10 +310,6 @@ async def upload_settlement_job(ctx: dict, settlement_id: int) -> dict:
 
     settings = get_settings()
 
-    if not settings.settlement_sftp_host:
-        logger.warning("settlement_upload_no_host_configured", settlement_id=settlement_id)
-        return {"status": "skipped", "reason": "no_sftp_host"}
-
     async with AsyncSessionLocal() as db:
         settlement = await db.get(EmoneySettlement, settlement_id)
         if settlement is None:
@@ -288,17 +324,14 @@ async def upload_settlement_job(ctx: dict, settlement_id: int) -> dict:
             )
             return {"status": "skipped", "reason": f"state={settlement.status}"}
 
+        target = await _sftp_target(db, settlement_id, settings)
+        if target is None:
+            logger.warning("settlement_upload_no_host_configured", settlement_id=settlement_id)
+            return {"status": "skipped", "reason": "no_sftp_host"}
+        target.pop("response_dir")
+
         try:
-            uploaded = await upload_settlement_file(
-                file_path=settlement.file_path,
-                host=settings.settlement_sftp_host,
-                port=settings.settlement_sftp_port,
-                username=settings.settlement_sftp_username,
-                key_path=settings.settlement_sftp_key_path,
-                known_hosts=settings.settlement_sftp_known_hosts or None,
-                remote_dir=settings.settlement_sftp_remote_dir,
-                connect_timeout=settings.settlement_sftp_connect_timeout,
-            )
+            uploaded = await upload_settlement_file(file_path=settlement.file_path, **target)
             if not uploaded:
                 # Missing file on disk — do NOT mark UPLOADED. Leave it
                 # GENERATED so the sweep keeps it visible instead of the
@@ -399,10 +432,6 @@ async def poll_settlement_responses(ctx: dict) -> dict:
     from shared.config import get_settings
 
     settings = get_settings()
-    if not settings.settlement_sftp_host:
-        logger.info("settlement_poll_no_host_configured")
-        return {"status": "skipped", "reason": "no_sftp_host"}
-
     cutoff = datetime.now(UTC) - timedelta(days=7)
     processed = 0
     acked_ok = 0
@@ -419,17 +448,15 @@ async def poll_settlement_responses(ctx: dict) -> dict:
             )
             .order_by(EmoneySettlement.uploaded_at)
         )
-        for settlement in pending.scalars():
+        for settlement in pending.scalars().all():
+            target = await _sftp_target(db, settlement.id, settings)
+            if target is None:
+                logger.info("settlement_poll_no_host_configured", settlement_id=settlement.id)
+                continue
+            target["remote_dir"] = target.pop("response_dir")
             try:
                 ext, content = await fetch_response_file(
-                    settlement_filename=settlement.filename,
-                    host=settings.settlement_sftp_host,
-                    port=settings.settlement_sftp_port,
-                    username=settings.settlement_sftp_username,
-                    key_path=settings.settlement_sftp_key_path,
-                    known_hosts=settings.settlement_sftp_known_hosts or None,
-                    remote_dir=settings.settlement_sftp_response_dir,
-                    connect_timeout=settings.settlement_sftp_connect_timeout,
+                    settlement_filename=settlement.filename, **target
                 )
             except Exception as e:
                 logger.warning(
