@@ -1,6 +1,7 @@
 """Background cleanup worker jobs."""
 
 import pathlib
+import shutil
 from datetime import UTC, datetime, timedelta
 
 from shared.logging import get_logger
@@ -8,68 +9,10 @@ from shared.logging import get_logger
 logger = get_logger("cleanup_worker")
 
 SNAPSHOT_RETENTION_MONTHS = 6
-SESSION_RETENTION_DAYS = 90
 PENDING_PAYMENT_TIMEOUT_MINUTES = 5
-
-
-async def cleanup_old_sessions(ctx) -> dict:
-    """Clean up old completed parking transactions.
-
-    Deletes transactions older than SESSION_RETENTION_DAYS that are COMPLETED.
-    ACTIVE transactions are never deleted. Child audit rows keep their history
-    but are detached (FK columns set NULL) so the DELETE cannot fail on a
-    foreign-key constraint.
-    """
-    from sqlalchemy import delete, select, update
-
-    from api.app.models import (
-        AbandonedVehicleLog,
-        EmoneyTransaction,
-        ManualOpenLog,
-        OperatorAlert,
-        ParkingTransaction,
-        Snapshot,
-    )
-    from api.database import AsyncSessionLocal
-
-    cutoff = datetime.now(UTC) - timedelta(days=SESSION_RETENTION_DAYS)
-    logger.info("cleanup_sessions_start", cutoff=cutoff.isoformat())
-
-    try:
-        async with AsyncSessionLocal() as db:
-            tx_ids = select(ParkingTransaction.id).where(
-                ParkingTransaction.status == "COMPLETED",
-                ParkingTransaction.exit_time < cutoff,
-            )
-            # Detach child rows (all columns are nullable) rather than cascade
-            # delete — emoney records must survive for settlement/audit.
-            for model, column in (
-                (EmoneyTransaction, EmoneyTransaction.parking_transaction_id),
-                (ManualOpenLog, ManualOpenLog.parking_transaction_id),
-                (AbandonedVehicleLog, AbandonedVehicleLog.parking_transaction_id),
-                (OperatorAlert, OperatorAlert.parking_transaction_id),
-                (Snapshot, Snapshot.parking_transaction_id),
-            ):
-                await db.execute(
-                    update(model)
-                    .where(column.in_(tx_ids))
-                    .values(**{column.key: None})
-                )
-
-            result = await db.execute(
-                delete(ParkingTransaction).where(
-                    ParkingTransaction.status == "COMPLETED",
-                    ParkingTransaction.exit_time < cutoff,
-                )
-            )
-            await db.commit()
-
-            deleted_count = result.rowcount
-            logger.info("cleanup_sessions_complete", deleted=deleted_count)
-            return {"status": "success", "deleted": deleted_count}
-    except Exception as e:
-        logger.error("cleanup_sessions_error", error=str(e))
-        return {"status": "error", "message": str(e)}
+# Disk-pressure guard: above HIGH, delete oldest snapshots until below LOW.
+SNAPSHOT_DISK_HIGH_PCT = 85
+SNAPSHOT_DISK_LOW_PCT = 80
 
 
 async def _snapshot_retention_months(*, db_factory=None) -> int:
@@ -108,15 +51,17 @@ async def cleanup_old_snapshots(ctx) -> dict:
     deleted (files + rows, transaction pointers nulled). A month is 30 days.
     Files without a DB row (crashed jobs) are swept by mtime too.
     """
-    from sqlalchemy import delete, select, update
+    from sqlalchemy import select
 
-    from api.app.models import ParkingTransaction, Snapshot
+    from api.app.models import Snapshot
     from api.database import AsyncSessionLocal
     from workers.critical.snapshot_worker import SNAPSHOT_DIR
 
     months = await _snapshot_retention_months(db_factory=AsyncSessionLocal)
     if months == 0:
         logger.info("cleanup_snapshots_disabled")
+        # "Keep forever" still must not fill the disk.
+        await enforce_snapshot_disk_limit(ctx)
         return {"status": "skipped", "reason": "retention is 0 (keep forever)"}
 
     cutoff = datetime.now(UTC) - timedelta(days=30 * months)
@@ -151,19 +96,7 @@ async def cleanup_old_snapshots(ctx) -> dict:
                 except OSError as e:
                     logger.warning("snapshot_file_unlink_failed", path=row.file_path, error=str(e))
 
-            if ids:
-                await db.execute(
-                    update(ParkingTransaction)
-                    .where(ParkingTransaction.entry_snapshot_id.in_(ids))
-                    .values(entry_snapshot_id=None)
-                )
-                await db.execute(
-                    update(ParkingTransaction)
-                    .where(ParkingTransaction.exit_snapshot_id.in_(ids))
-                    .values(exit_snapshot_id=None)
-                )
-                result = await db.execute(delete(Snapshot).where(Snapshot.id.in_(ids)))
-                deleted_rows = result.rowcount
+            deleted_rows = await _delete_snapshot_rows(db, ids)
             await db.commit()
     except Exception as e:
         logger.error("cleanup_snapshots_error", error=str(e))
@@ -172,7 +105,97 @@ async def cleanup_old_snapshots(ctx) -> dict:
     logger.info(
         "cleanup_snapshots_complete", deleted_files=deleted_files, deleted_rows=deleted_rows
     )
+    await enforce_snapshot_disk_limit(ctx)
     return {"status": "success", "deleted_files": deleted_files, "deleted_rows": deleted_rows}
+
+
+async def _delete_snapshot_rows(db, ids: list[int]) -> int:
+    """Null the transaction pointers to these snapshots, then delete the rows."""
+    from sqlalchemy import delete, update
+
+    from api.app.models import ParkingTransaction, Snapshot
+
+    if not ids:
+        return 0
+    await db.execute(
+        update(ParkingTransaction)
+        .where(ParkingTransaction.entry_snapshot_id.in_(ids))
+        .values(entry_snapshot_id=None)
+    )
+    await db.execute(
+        update(ParkingTransaction)
+        .where(ParkingTransaction.exit_snapshot_id.in_(ids))
+        .values(exit_snapshot_id=None)
+    )
+    result = await db.execute(delete(Snapshot).where(Snapshot.id.in_(ids)))
+    return result.rowcount
+
+
+def _disk_used_pct(path: pathlib.Path) -> float:
+    """Used % of the filesystem holding ``path``, as ``df`` shows it."""
+    usage = shutil.disk_usage(path)
+    return 100 * usage.used / (usage.used + usage.free)
+
+
+async def enforce_snapshot_disk_limit(ctx, *, db_factory=None, snapshot_dir=None) -> dict:
+    """Delete the oldest snapshots while their disk is above the high-water mark.
+
+    A full disk stops Postgres and Redis (whole site down), so above
+    SNAPSHOT_DISK_HIGH_PCT the oldest files go, ignoring retention, until usage
+    is below SNAPSHOT_DISK_LOW_PCT. Their rows go too (pointers nulled).
+    """
+    from sqlalchemy import select
+
+    from api.app.models import Snapshot
+
+    if snapshot_dir is None:
+        from workers.critical.snapshot_worker import SNAPSHOT_DIR
+
+        snapshot_dir = SNAPSHOT_DIR
+    if db_factory is None:
+        from api.database import AsyncSessionLocal
+
+        db_factory = AsyncSessionLocal
+
+    pct = _disk_used_pct(snapshot_dir)
+    if pct <= SNAPSHOT_DISK_HIGH_PCT:
+        return {"status": "ok", "disk_pct": round(pct, 1), "deleted_files": 0, "deleted_rows": 0}
+
+    logger.warning("snapshot_disk_pressure", disk_pct=round(pct, 1))
+    names: list[str] = []
+    for filepath in sorted(snapshot_dir.glob("*.jpg"), key=lambda f: f.stat().st_mtime):
+        if _disk_used_pct(snapshot_dir) < SNAPSHOT_DISK_LOW_PCT:
+            break
+        filepath.unlink(missing_ok=True)
+        names.append(filepath.name)
+
+    deleted_rows = 0
+    try:
+        async with db_factory() as db:
+            for i in range(0, len(names), 500):
+                ids = (
+                    await db.execute(
+                        select(Snapshot.id).where(Snapshot.filename.in_(names[i:i + 500]))
+                    )
+                ).scalars().all()
+                deleted_rows += await _delete_snapshot_rows(db, list(ids))
+            await db.commit()
+    except Exception as e:
+        logger.error("snapshot_disk_rows_cleanup_failed", error=str(e))
+
+    pct = _disk_used_pct(snapshot_dir)
+    if pct >= SNAPSHOT_DISK_LOW_PCT:
+        # Snapshots are gone and the disk is still full: something else
+        # (Postgres, logs, backups) is eating it. Error level so the monitor pages.
+        logger.error("snapshot_disk_still_full", disk_pct=round(pct, 1), deleted_files=len(names))
+    else:
+        logger.warning("snapshot_disk_pressure_relieved", disk_pct=round(pct, 1), deleted_files=len(names))
+    return {
+        "status": "success",
+        "disk_pct": round(pct, 1),
+        "deleted_files": len(names),
+        "deleted_rows": deleted_rows,
+    }
 
 
 async def timeout_pending_payments(ctx) -> dict:
