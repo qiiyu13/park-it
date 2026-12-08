@@ -690,4 +690,46 @@ async def gates_heartbeat_status(
                 "controller_ok": None,
                 "last_seen": None,
             })
+
+    # One card per gate in the monitor: name, today's traffic and (exit
+    # booths) relay / RFID presence from the booth bridge heartbeat.
+    by_code = {g.code: g for g in gates}
+    entries, exits = await _today_counts(db)
+    for row in out:
+        g = by_code[row["code"]]
+        row["name"] = g.name
+        if g.direction == "OUT":
+            booth_status = (g.pos.last_status if g.pos else None) or {}
+            row["today_count"] = exits.get(g.id, 0)
+            row["relay_present"] = booth_status.get("gate_connected")
+            row["rfid_connected"] = booth_status.get("rfid_connected")
+        else:
+            row["today_count"] = entries.get(g.id, 0)
     return {"gates": out}
+
+
+async def _today_counts(db: AsyncSession) -> tuple[dict[int, int], dict[int, int]]:
+    """Entries per IN gate and paid exits per OUT gate since local midnight."""
+    from zoneinfo import ZoneInfo
+
+    from sqlalchemy import func
+
+    from api.app.models.parking_transaction import ParkingTransaction
+    from shared.config import get_settings
+
+    tz = ZoneInfo(get_settings().app_timezone)
+    midnight = datetime.now(tz).replace(hour=0, minute=0, second=0, microsecond=0)
+    entries = dict((await db.execute(
+        select(ParkingTransaction.gate_in_id, func.count())
+        .where(ParkingTransaction.entry_time >= midnight)
+        .group_by(ParkingTransaction.gate_in_id)
+    )).all())
+    exits = dict((await db.execute(
+        select(ParkingTransaction.gate_out_id, func.count())
+        .where(
+            ParkingTransaction.exit_time >= midnight,
+            ParkingTransaction.status == "COMPLETED",
+        )
+        .group_by(ParkingTransaction.gate_out_id)
+    )).all())
+    return entries, exits

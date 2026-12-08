@@ -2,12 +2,10 @@
   <div>
     <PageHeader
       title="Monitoring Gerbang"
-      subtitle="Status real-time. Gerbang masuk (daemon): hijau = online & controller responsif, kuning = controller bermasalah, merah = mati / tidak melapor > 60 detik. Gerbang keluar (booth): hijau = booth online, merah = booth tidak melapor > 60 detik."
+      subtitle="Satu kartu per gerbang, diperbarui otomatis. Hijau = normal, kuning = perangkat bermasalah (controller atau relay palang), merah = tidak melapor lebih dari 60 detik."
     />
 
-    <GateHeartbeatPanel />
-
-    <GateInLiveCards class="mt-6" />
+    <GateMonitorPanel />
   </div>
 </template>
 

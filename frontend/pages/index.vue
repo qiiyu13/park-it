@@ -53,7 +53,7 @@
       </div>
     </section>
 
-    <GateHeartbeatPanel />
+    <GateMonitorPanel compact />
 
     <SetupChecklist v-if="authStore.isAdmin" />
   </div>
