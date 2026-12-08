@@ -4,7 +4,7 @@
 
     <div class="mb-4 flex flex-wrap justify-end gap-2">
       <Button variant="outline" @click="download('/api/members/excel/template', 'Template_Member.xlsx')">Unduh template</Button>
-      <Button variant="outline" @click="download('/api/members/excel/export', `Member_${new Date().toISOString().slice(0, 10)}.xlsx`)">Export Excel</Button>
+      <Button variant="outline" @click="download('/api/members/excel/export', `Member_${new Date().toLocaleDateString('sv-SE')}.xlsx`)">Export Excel</Button>
       <Button @click="openImport">Import Excel</Button>
     </div>
 
