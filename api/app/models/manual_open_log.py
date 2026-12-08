@@ -22,6 +22,11 @@ class ManualOpenLog(Base, IntPKMixin, TimestampMixin):
         BigInteger, ForeignKey("parking_transactions.id"), nullable=True
     )
 
+    # First camera photo taken at the moment of the manual open.
+    snapshot_id: Mapped[int | None] = mapped_column(
+        BigInteger, ForeignKey("snapshots.id", ondelete="SET NULL"), nullable=True
+    )
+
     reason: Mapped[str] = mapped_column(String(100), nullable=False)
     notes: Mapped[str | None] = mapped_column(Text, nullable=True)
 

@@ -54,6 +54,7 @@ async def take_snapshot(
     camera_username: str | None = None,
     camera_password: str | None = None,
     camera_auth_type: str = "none",
+    manual_open_log_id: int | None = None,
 ) -> dict:
     """Download or capture camera snapshot, save locally, and record in DB.
 
@@ -127,9 +128,12 @@ async def take_snapshot(
         snapshot_type=snapshot_type,
         transaction_id=transaction_id,
         camera_label=camera_label,
+        manual_open_log_id=manual_open_log_id,
     )
 
-    if snapshot_id:
+    # The POS shows entry/exit frames only; a manual-open photo is evidence
+    # for the Buka Manual log, not a live POS frame.
+    if snapshot_id and snapshot_type != "manual":
         await _broadcast_snapshot(gate_id, snapshot_id, snapshot_type)
 
     from api.app.middleware.metrics import snapshot_jobs_total
@@ -152,8 +156,9 @@ async def _save_snapshot_record(
     snapshot_type: str,
     transaction_id: int | None,
     camera_label: str | None,
+    manual_open_log_id: int | None = None,
 ) -> int | None:
-    """Create Snapshot row and update ParkingTransaction snapshot link."""
+    """Create Snapshot row and update ParkingTransaction / ManualOpenLog link."""
     try:
         from sqlalchemy import select
 
@@ -189,6 +194,13 @@ async def _save_snapshot_record(
                         tx.entry_snapshot_id = snapshot_id
                     elif snapshot_type == "exit" and tx.exit_snapshot_id is None:
                         tx.exit_snapshot_id = snapshot_id
+
+            if manual_open_log_id:
+                from api.app.models.manual_open_log import ManualOpenLog
+
+                log = await db.get(ManualOpenLog, manual_open_log_id)
+                if log is not None and log.snapshot_id is None:
+                    log.snapshot_id = snapshot_id
 
             await db.commit()
             logger.info("snapshot_db_saved", snapshot_id=snapshot_id, transaction_id=transaction_id)

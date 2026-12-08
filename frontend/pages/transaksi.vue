@@ -147,8 +147,50 @@
         :show-add="false"
         :show-edit="false"
         :show-delete="false"
-      />
+      >
+        <template #row-actions="{ row }">
+          <Button
+            v-if="row.snapshot_id"
+            variant="ghost"
+            size="icon-sm"
+            class="size-8 text-muted-foreground"
+            title="Foto saat buka manual"
+            aria-label="Foto saat buka manual"
+            @click="manualPhoto = row"
+          >
+            <svg class="h-4 w-4" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+              <path d="M23 19a2 2 0 0 1-2 2H3a2 2 0 0 1-2-2V8a2 2 0 0 1 2-2h4l2-3h6l2 3h4a2 2 0 0 1 2 2z" /><circle cx="12" cy="13" r="4" />
+            </svg>
+          </Button>
+          <span v-else class="whitespace-nowrap px-2 text-xs text-muted-foreground">Tanpa foto</span>
+        </template>
+      </DataTable>
     </div>
+
+    <Dialog :open="!!manualPhoto" @update:open="(v) => { if (!v) manualPhoto = null }">
+      <DialogContent class="max-w-2xl">
+        <DialogHeader>
+          <DialogTitle>Buka manual · {{ gateLabel(manualPhoto?.gate_id) }}</DialogTitle>
+        </DialogHeader>
+        <p class="text-sm text-muted-foreground">
+          {{ fmtTime(manualPhoto?.created_at) }} · oleh {{ manualPhoto?.opened_by_name || '-' }} · alasan: {{ manualPhoto?.reason }}
+        </p>
+        <a v-if="manualPhoto && !brokenPhoto[manualPhoto.snapshot_id]" :href="`/api/snapshots/${manualPhoto.snapshot_id}/image`" target="_blank" rel="noopener">
+          <img
+            :src="`/api/snapshots/${manualPhoto.snapshot_id}/image`"
+            alt="Foto kamera saat buka manual"
+            class="aspect-video w-full rounded-md bg-muted object-cover"
+            @error="brokenPhoto[manualPhoto.snapshot_id] = true"
+          >
+        </a>
+        <div v-else class="flex aspect-video w-full items-center justify-center rounded-md bg-muted text-xs text-muted-foreground">
+          Foto tidak tersedia
+        </div>
+        <DialogFooter>
+          <Button variant="outline" @click="manualPhoto = null">Tutup</Button>
+        </DialogFooter>
+      </DialogContent>
+    </Dialog>
 
     <!-- Abandoned tab -->
     <div v-if="activeTab === 'abandoned'">
@@ -300,9 +342,12 @@ const transactionColumns = [
 ]
 
 const manualOpens = ref([])
+const manualPhoto = ref(null)
 const manualOpenColumns = [
+  { prop: 'created_at', label: 'Waktu', width: 170, formatter: (v) => fmtTime(v) },
   { prop: 'gate_id', label: 'Gate', width: 140, formatter: (v) => gateLabel(v) },
-  { prop: 'gate_type', label: 'Tipe', width: 100 },
+  { prop: 'opened_by_name', label: 'Oleh', width: 140, formatter: (v) => v || '-' },
+  { prop: 'gate_type', label: 'Arah', width: 100, formatter: (v) => ({ in: 'Masuk', out: 'Keluar' }[v] || v) },
   { prop: 'reason', label: 'Alasan' },
   { prop: 'notes', label: 'Catatan' },
 ]

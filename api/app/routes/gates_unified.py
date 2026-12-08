@@ -21,7 +21,7 @@ from api.app.schemas.gate import GateCreate, GateLaneConfigUpdate, GateResponse,
 from api.app.schemas.gate_control import GateControlRequest, GateControlResponse, ManualOpenRequest
 from api.app.services.audit import log_action
 from api.app.services.gate_command import publish_command
-from api.app.services.snapshot_utils import resolve_gate_cameras
+from api.app.services.snapshot_utils import enqueue_snapshots_for_gate, resolve_gate_cameras
 from api.app.utils.password import verify_password
 from api.database import get_db
 from shared.events import CloseGateCommand, OpenGateCommand
@@ -302,19 +302,19 @@ async def open_gate(
             ex=15,
         )
 
+        open_log = None
         try:
             user_id = int(current_user["sub"])
         except (KeyError, TypeError, ValueError):
             user_id = None
         if user_id is not None and await db.get(User, user_id) is not None:
-            db.add(
-                ManualOpenLog(
-                    gate_id=gate.id,
-                    gate_type=gate.direction.lower(),
-                    opened_by=user_id,
-                    reason=req.reason[:100],
-                )
+            open_log = ManualOpenLog(
+                gate_id=gate.id,
+                gate_type=gate.direction.lower(),
+                opened_by=user_id,
+                reason=req.reason[:100],
             )
+            db.add(open_log)
         if user_id is not None:
             await log_action(
                 db,
@@ -328,6 +328,7 @@ async def open_gate(
                 user_agent=request.headers.get("user-agent"),
             )
             await db.commit()
+        await _snapshot_manual_open(db, gate, open_log)
 
         logger.info("gate_open_queued_for_booth", gate_id=gate.code, reason=req.reason)
         return GateControlResponse(
@@ -339,20 +340,20 @@ async def open_gate(
     cmd = OpenGateCommand(gate_id=gate.code, reason=req.reason)
     msg_id = await publish_command(cmd)
 
+    open_log = None
     try:
         user_id = int(current_user["sub"])
     except (KeyError, TypeError, ValueError):
         user_id = None
     # opened_by is an FK to users; a token can outlive a deleted account.
     if user_id is not None and await db.get(User, user_id) is not None:
-        db.add(
-            ManualOpenLog(
-                gate_id=gate.id,
-                gate_type=gate.direction.lower(),
-                opened_by=user_id,
-                reason=req.reason[:100],
-            )
+        open_log = ManualOpenLog(
+            gate_id=gate.id,
+            gate_type=gate.direction.lower(),
+            opened_by=user_id,
+            reason=req.reason[:100],
         )
+        db.add(open_log)
     if user_id is not None:
         await log_action(
             db,
@@ -366,9 +367,23 @@ async def open_gate(
             user_agent=request.headers.get("user-agent"),
         )
         await db.commit()
+    await _snapshot_manual_open(db, gate, open_log)
 
     logger.info("gate_open_commanded", gate_id=gate.code, reason=req.reason)
     return GateControlResponse(success=True, message="Gate open command sent", gate_id=gate.code, command_id=msg_id)
+
+
+async def _snapshot_manual_open(db: AsyncSession, gate: Gate, open_log: ManualOpenLog | None) -> None:
+    """Photograph the lane at the moment of a manual open (anti-fraud evidence).
+
+    Best-effort and after the commit: a dead camera or Redis must never block
+    the barrier. The worker links the first photo to the log row.
+    """
+    if open_log is None or open_log.id is None:
+        return
+    await enqueue_snapshots_for_gate(
+        db, gate.code, None, "manual", manual_open_log_id=open_log.id
+    )
 
 
 @router.post("/{gate_id}/manual-open", response_model=GateControlResponse)
@@ -406,14 +421,13 @@ async def manual_open_gate(
             detail="Username atau password supervisor salah",
         )
 
-    db.add(
-        ManualOpenLog(
-            gate_id=gate.id,
-            gate_type=gate.direction.lower(),
-            opened_by=supervisor.id,
-            reason=req.reason[:100],
-        )
+    open_log = ManualOpenLog(
+        gate_id=gate.id,
+        gate_type=gate.direction.lower(),
+        opened_by=supervisor.id,
+        reason=req.reason[:100],
     )
+    db.add(open_log)
     await log_action(
         db,
         action="GATE_MANUAL_OPEN",
@@ -431,6 +445,7 @@ async def manual_open_gate(
         user_agent=request.headers.get("user-agent"),
     )
     await db.commit()
+    await _snapshot_manual_open(db, gate, open_log)
 
     # Booth-driven serial lanes are physically opened by booth_bridge over its
     # local websocket; the POS sends that command after this authorisation.

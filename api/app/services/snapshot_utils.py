@@ -56,8 +56,10 @@ async def resolve_gate_cameras(db: AsyncSession, gate) -> list[dict]:
 async def enqueue_snapshots_for_gate(
     db: AsyncSession,
     gate_code: str,
-    transaction_id: int,
+    transaction_id: int | None,
     snapshot_type: str,
+    *,
+    manual_open_log_id: int | None = None,
 ) -> None:
     """Enqueue snapshot jobs for all cameras on a gate.
 
@@ -65,7 +67,8 @@ async def enqueue_snapshots_for_gate(
         db: Database session
         gate_code: Gate code (e.g., "GIN01", "GOUT01")
         transaction_id: Transaction to link snapshots to
-        snapshot_type: "entry" or "exit"
+        snapshot_type: "entry", "exit" or "manual"
+        manual_open_log_id: Manual-open record to attach the photo to
     """
     try:
         from api.app.models import Gate
@@ -94,7 +97,8 @@ async def enqueue_snapshots_for_gate(
                 camera_username=cam.get("username"),
                 camera_password=cam.get("password"),
                 camera_auth_type=cam.get("auth_type", "none"),
-                _job_id=f"snapshot:{snapshot_type}:{transaction_id}:{cam_key}",
+                manual_open_log_id=manual_open_log_id,
+                _job_id=f"snapshot:{snapshot_type}:{transaction_id or f'm{manual_open_log_id}'}:{cam_key}",
                 _queue_name="arq:queue:critical",
             ), 2)
 
