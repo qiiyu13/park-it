@@ -306,7 +306,7 @@ async function exportReport(format) {
     const objectUrl = URL.createObjectURL(blob)
     const link = document.createElement('a')
     link.href = objectUrl
-    link.download = `EParking_Report_${dateFrom.value}_${dateTo.value}.${format}`
+    link.download = `Ringkasan_Laporan_${dateFrom.value}_${dateTo.value}.${format}`
     link.click()
     URL.revokeObjectURL(objectUrl)
     toast.success(`Laporan ${format.toUpperCase()} diunduh`)

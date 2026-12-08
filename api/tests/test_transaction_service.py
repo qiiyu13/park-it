@@ -141,7 +141,7 @@ class TestCalculateTransactionFee:
         db_session.add(tx)
         await db_session.flush()
 
-        exit_time = now.replace(hour=now.hour + 1)
+        exit_time = now + timedelta(hours=1)  # replace(hour=+1) broke at 23:xx UTC
         fee = await calculate_transaction_fee(db_session, tx, exit_time=exit_time)
         assert fee == 2000  # Motor hourly rate
 

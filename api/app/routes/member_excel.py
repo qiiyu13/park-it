@@ -19,6 +19,7 @@ from api.app.models.member import Member
 from api.app.models.vehicle_type import VehicleType
 from api.app.schemas.member import MemberCreate
 from api.app.services.audit import log_action
+from api.app.services.xlsx_style import finish
 from api.database import get_db
 
 router = APIRouter(prefix="/members/excel", tags=["Members"])
@@ -110,6 +111,9 @@ def _write_sheet(ws: Worksheet, rows: list[list[Any]], row_font: Font | None = N
         ws.column_dimensions[col].number_format = "@"
         for (cell,) in ws.iter_rows(min_col=ord(col) - 64, max_col=ord(col) - 64):
             cell.number_format = "@"
+    # Same look as the reports; header stays on row 1 so the file re-imports as-is.
+    finish(ws, header_rows=(1,), date_cols=(9, 10), text_cols=(1, 5),
+           widths={i + 1: w for i, w in enumerate(WIDTHS)}, landscape=True)
 
 
 def _xlsx(wb: Workbook, filename: str) -> Response:

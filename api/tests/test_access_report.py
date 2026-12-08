@@ -44,7 +44,11 @@ async def test_access_log_and_activity(db_session: AsyncSession):
     assert (activity[gout.id]["guest"], activity[gout.id]["member"]) == (1, 0)
 
     wb = openpyxl.load_workbook(io.BytesIO(ar.access_log_xlsx(everyone, "Log")))
-    assert wb.active.max_row == 3 + 3
+    ws = wb.active
+    # 4-row title block, header, 3 vehicles, total row.
+    assert ws.max_row == 4 + 1 + 3 + 1
+    assert ws.cell(5, 2).value == "Tiket / Kartu"
+    assert str(ws.cell(ws.max_row, 2).value).startswith("JUMLAH (3")
 
 
 async def test_audit_log_list_serialises(db_session: AsyncSession):

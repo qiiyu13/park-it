@@ -113,18 +113,16 @@ async def gate_activity(db: AsyncSession, start: datetime, end: datetime) -> dic
 
 def access_log_xlsx(report: dict, title: str) -> bytes:
     from openpyxl import Workbook
-    from openpyxl.styles import Font
+
+    from api.app.services.xlsx_style import finish, title_block
 
     wb = Workbook()
     ws = wb.active
     ws.title = "Log Akses"
-    ws.append([title])
-    ws["A1"].font = Font(bold=True, size=13)
-    ws.append([])
-    ws.append(["No", "Tiket/Kartu", "Jenis", "Nama Member", "Plat", "Kendaraan",
-               "Gate Masuk", "Jam Masuk", "Gate Keluar", "Jam Keluar", "Tarif"])
-    for cell in ws[3]:
-        cell.font = Font(bold=True)
+    heading, _, period = title.partition(" — ")
+    start = title_block(ws, heading, report.get("site_name") or "", period or None)
+    ws.append(["No", "Tiket / Kartu", "Jenis", "Nama member", "Plat", "Kendaraan",
+               "Gate masuk", "Jam masuk", "Gate keluar", "Jam keluar", "Tarif (Rp)"])
 
     tz = ZoneInfo(get_settings().app_timezone)
 
@@ -137,10 +135,10 @@ def access_log_xlsx(report: dict, title: str) -> bytes:
             r["plate_number"], r["vehicle_type"], r["gate_in"], local(r["entry_time"]),
             r["gate_out"], local(r["exit_time"]), r["fee"],
         ])
-        ws.cell(ws.max_row, 8).number_format = "DD/MM/YYYY HH:MM"
-        ws.cell(ws.max_row, 10).number_format = "DD/MM/YYYY HH:MM"
-    for col, width in zip("ABCDEFGHIJK", (6, 16, 9, 20, 12, 12, 16, 17, 16, 17, 10), strict=True):
-        ws.column_dimensions[col].width = width
+    paid = [r["fee"] for r in report["items"] if r["fee"]]
+    ws.append([None, f"JUMLAH ({len(report['items'])} kendaraan)", *[None] * 8, sum(paid)])
+    finish(ws, header_rows=(start + 1,), total_rows=(ws.max_row,), datetime_cols=(8, 10),
+           money_cols=(11,), count_cols=(1,), widths={1: 6}, landscape=True)
     out = io.BytesIO()
     wb.save(out)
     return out.getvalue()

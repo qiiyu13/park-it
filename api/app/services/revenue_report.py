@@ -250,77 +250,62 @@ def _sheet_title(name: str, used: set[str]) -> str:
 def daily_xlsx(report: dict, site_name: str) -> bytes:
     """One sheet per exit booth: date x shift rows, units and Rp per vehicle type."""
     from openpyxl import Workbook
-    from openpyxl.styles import Alignment, Font
 
-    bold = Font(bold=True)
+    from api.app.services.xlsx_style import finish, title_block
+
     wb = Workbook()
     wb.remove(wb.active)
     types = report["vehicle_types"]
+    n = len(types)
     period = f"{MONTHS_ID[report['month'] - 1]} {report['year']}"
     used: set[str] = set()
     for gate in report["gates"] or [{"name": "Tidak ada pos keluar", "days": [], **_bucket()}]:
         ws = wb.create_sheet(_sheet_title(gate["name"], used))
-        ws.append([f"LAPORAN PENDAPATAN {gate['name'].upper()} — {period.upper()}"])
-        ws.append([site_name])
-        ws.append([])
-        n = len(types)
-        ws.append(["Tanggal", "Shift", "Petugas", "Jumlah unit", *[""] * (n - 1),
-                   "Pendapatan (Rp)", *[""] * (n - 1), "Jumlah", "Total harian"])
-        ws.append(["", "", "", *[t["name"] for t in types], *[t["name"] for t in types], "", ""])
-        for row in (4, 5):
-            for cell in ws[row]:
-                cell.font = bold
-                cell.alignment = Alignment(horizontal="center")
+        start = title_block(ws, f"Laporan pendapatan {gate['name']}", site_name, f"Periode {period}")
+        h1, h2 = start + 1, start + 2
+        ws.append(["Tanggal", "Shift", "Petugas", "Jumlah unit", *[None] * (n - 1),
+                   "Pendapatan (Rp)", *[None] * (n - 1), "Jumlah (Rp)", "Total harian (Rp)"])
+        ws.append([None, None, None, *[t["name"] for t in types], *[t["name"] for t in types], None, None])
+        # Group headers span their vehicle-type columns; single headers span both rows.
         if n > 1:
-            ws.merge_cells(start_row=4, start_column=4, end_row=4, end_column=3 + n)
-            ws.merge_cells(start_row=4, start_column=4 + n, end_row=4, end_column=3 + 2 * n)
+            ws.merge_cells(start_row=h1, start_column=4, end_row=h1, end_column=3 + n)
+            ws.merge_cells(start_row=h1, start_column=4 + n, end_row=h1, end_column=3 + 2 * n)
+        for col in (1, 2, 3, 4 + 2 * n, 5 + 2 * n):
+            ws.merge_cells(start_row=h1, start_column=col, end_row=h2, end_column=col)
         for day in gate["days"]:
-            for i, s in enumerate(day["shifts"]):
+            for i, sh in enumerate(day["shifts"]):
                 last = i == len(day["shifts"]) - 1
                 ws.append([
                     date.fromisoformat(day["date"]) if i == 0 else None,
-                    s["shift_name"],
-                    ", ".join(s["workers"]),
-                    *[s["counts"].get(str(t["id"]), 0) for t in types],
-                    *[s["amounts"].get(str(t["id"]), 0) for t in types],
-                    s["total"],
+                    sh["shift_name"],
+                    ", ".join(sh["workers"]) or None,
+                    *[sh["counts"].get(str(t["id"]), 0) for t in types],
+                    *[sh["amounts"].get(str(t["id"]), 0) for t in types],
+                    sh["total"],
                     day["total"] if last else None,
                 ])
-                ws.cell(ws.max_row, 1).number_format = "DD/MM/YYYY"
         ws.append([
-            "JUMLAH", "", "",
+            "JUMLAH", None, None,
             *[gate["counts"].get(str(t["id"]), 0) for t in types],
             *[gate["amounts"].get(str(t["id"]), 0) for t in types],
             gate["total"], gate["total"],
         ])
-        for cell in ws[ws.max_row]:
-            cell.font = bold
-        for row in ws.iter_rows(min_row=6, min_col=4 + n):
-            for cell in row:
-                cell.number_format = "#,##0"
-        ws["A1"].font = Font(bold=True, size=13)
-        ws.column_dimensions["A"].width = 12
-        ws.column_dimensions["C"].width = 22
+        finish(
+            ws, header_rows=(h1, h2), total_rows=(ws.max_row,), date_cols=(1,),
+            count_cols=tuple(range(4, 4 + n)),
+            money_cols=tuple(range(4 + n, 6 + 2 * n)),
+            widths={1: 12, 2: 12, 3: 22},
+        )
     membership = report.get("membership")
     if membership:
         ws = wb.create_sheet(_sheet_title("Iuran Member", used))
-        ws.append([f"IURAN MEMBER — {period.upper()}"])
-        ws.append([site_name])
-        ws.append([])
-        ws.append(["Tanggal", "Jumlah bayar", "Iuran member (Rp)"])
-        for cell in ws[4]:
-            cell.font = bold
+        start = title_block(ws, "Iuran member", site_name, f"Periode {period}")
+        ws.append(["Tanggal", "Jumlah pembayaran", "Iuran member (Rp)"])
         for day in membership["days"]:
             ws.append([date.fromisoformat(day["date"]), day["count"], day["total"]])
-            ws.cell(ws.max_row, 1).number_format = "DD/MM/YYYY"
-            ws.cell(ws.max_row, 3).number_format = "#,##0"
         ws.append(["JUMLAH", membership["count"], membership["total"]])
-        ws.cell(ws.max_row, 3).number_format = "#,##0"
-        for cell in ws[ws.max_row]:
-            cell.font = bold
-        ws["A1"].font = Font(bold=True, size=13)
-        ws.column_dimensions["A"].width = 12
-        ws.column_dimensions["C"].width = 18
+        finish(ws, header_rows=(start + 1,), total_rows=(ws.max_row,), date_cols=(1,),
+               count_cols=(2,), money_cols=(3,), widths={1: 14, 2: 14, 3: 20}, landscape=False)
     out = io.BytesIO()
     wb.save(out)
     return out.getvalue()
@@ -329,24 +314,20 @@ def daily_xlsx(report: dict, site_name: str) -> bytes:
 def yearly_xlsx(report: dict, site_name: str) -> bytes:
     """Rekap: months x exit booths + total + tax; Kunjungan: units per month and type."""
     from openpyxl import Workbook
-    from openpyxl.styles import Font
 
-    bold = Font(bold=True)
+    from api.app.services.xlsx_style import finish, title_block
+
     wb = Workbook()
     ws = wb.active
     ws.title = "Rekap"
     gates = report["gates"]
     tax = report["tax_percent"]
-    ws.append([f"PENDAPATAN PARKIR dan PAJAK {report['year']}"])
-    ws.append([site_name])
-    ws.append([])
-    ws.append(["Bulan", *[g["name"] for g in gates], "Total Pendapatan Parkir",
-               f"Pajak ({tax:g}%)", "Setelah Pajak"])
-    for cell in ws[4]:
-        cell.font = bold
+    start = title_block(ws, "Pendapatan parkir dan pajak", site_name, f"Tahun {report['year']}")
+    ws.append(["Bulan", *[f"{g['name']} (Rp)" for g in gates], "Total pendapatan parkir (Rp)",
+               f"Pajak {tax:g}% (Rp)", "Setelah pajak (Rp)"])
     for m in report["months"]:
         ws.append([
-            MONTHS_ID[m["month"] - 1].upper(),
+            MONTHS_ID[m["month"] - 1],
             *[m["by_gate"].get(str(g["id"]), {}).get("total", 0) for g in gates],
             m["total"], m["tax"], m["total"] - m["tax"],
         ])
@@ -356,29 +337,27 @@ def yearly_xlsx(report: dict, site_name: str) -> bytes:
           for g in gates],
         report["total"], report["tax"], report["total"] - report["tax"],
     ])
-    for cell in ws[ws.max_row]:
-        cell.font = bold
-    for row in ws.iter_rows(min_row=5, min_col=2):
-        for cell in row:
-            cell.number_format = "#,##0"
-    ws["A1"].font = Font(bold=True, size=13)
-    ws.column_dimensions["A"].width = 14
+    ncols = len(gates) + 4
+    finish(ws, header_rows=(start + 1,), total_rows=(ws.max_row,),
+           money_cols=tuple(range(2, ncols + 1)), widths={1: 14})
 
     # Visits per booth and vehicle type, month by month (the "analisis" sheet).
     vs = wb.create_sheet("Kunjungan")
     types = report["vehicle_types"]
-    vs.append([f"KUNJUNGAN (UNIT) {report['year']}"])
-    vs.append([])
-    vs.append(["Pos Keluar", "Jenis", *[MONTHS_ID[i][:3] for i in range(12)], "Jumlah"])
-    for cell in vs[3]:
-        cell.font = bold
+    start = title_block(vs, "Kunjungan kendaraan (unit)", site_name, f"Tahun {report['year']}")
+    vs.append(["Pos keluar", "Jenis", *[MONTHS_ID[i][:3] for i in range(12)], "Jumlah"])
     for g in gates:
         for t in types:
             counts = [m["by_gate"].get(str(g["id"]), {}).get("counts", {}).get(str(t["id"]), 0)
                       for m in report["months"]]
             vs.append([g["name"], t["name"], *counts, sum(counts)])
-    vs["A1"].font = Font(bold=True, size=13)
-    vs.column_dimensions["A"].width = 20
+    first = start + 2
+    if vs.max_row >= first:
+        vs.append(["JUMLAH", None, *[
+            sum(vs.cell(r, c).value or 0 for r in range(first, vs.max_row + 1)) for c in range(3, 16)
+        ]])
+    finish(vs, header_rows=(start + 1,), total_rows=(vs.max_row,) if vs.max_row >= first else (),
+           count_cols=tuple(range(3, 16)), widths={1: 20, 2: 12}, landscape=True)
     out = io.BytesIO()
     wb.save(out)
     return out.getvalue()

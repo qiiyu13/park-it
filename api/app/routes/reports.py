@@ -545,11 +545,11 @@ async def export_summary(
     site_name = site.name if site else "E-Parking"
 
     if format == "csv":
-        content = export_summary_csv(report)
+        content = export_summary_csv(report, date_from, date_to)
         media_type = "text/csv"
         ext = "csv"
     elif format == "xlsx":
-        content = export_summary_xlsx(report)
+        content = export_summary_xlsx(report, site_name, date_from, date_to)
         media_type = "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet"
         ext = "xlsx"
     else:  # pdf
@@ -557,7 +557,7 @@ async def export_summary(
         media_type = "application/pdf"
         ext = "pdf"
 
-    filename = f"EParking_Report_Summary_{date_from}_{date_to}.{ext}"
+    filename = f"Ringkasan_Laporan_{date_from}_{date_to}.{ext}"
 
     return Response(
         content=content,
@@ -662,7 +662,8 @@ async def export_access_log(
         db, start, end, gate_id=gate_id, kind=kind, limit=20000
     )
     label = {"all": "Semua", "guest": "Umum", "member": "Member"}[kind]
-    title = f"LOG AKSES {label.upper()} — {date_from:%d/%m/%Y} s/d {date_to:%d/%m/%Y}"
+    title = f"Log akses {label} — Periode {date_from:%d/%m/%Y} s/d {date_to:%d/%m/%Y}"
+    report["site_name"] = await _site_name(db)
     return _xlsx(access_report.access_log_xlsx(report, title), f"Log_Akses_{label}_{date_from}_{date_to}.xlsx")
 
 
