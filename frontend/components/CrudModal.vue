@@ -113,13 +113,32 @@
               </p>
             </div>
 
-            <!-- Time -->
-            <Input
-              v-else-if="field.type === 'time'"
-              v-model="formData[field.prop]"
-              type="time"
-              :disabled="field.disabled"
-            />
+            <!-- Time: 24-hour jam/menit dropdowns. The native time input
+                 follows the PC locale (AM/PM on an English Windows/Ubuntu). -->
+            <div v-else-if="field.type === 'time'" class="flex items-center gap-2">
+              <select
+                :value="timePart(field.prop, 0)"
+                :disabled="field.disabled"
+                class="form-control w-24 font-mono"
+                :aria-label="`${field.label} jam`"
+                @change="setTimePart(field.prop, 0, $event.target.value)"
+              >
+                <option value="" disabled>Jam</option>
+                <option v-for="h in HOURS" :key="h" :value="h">{{ h }}</option>
+              </select>
+              <span class="font-mono text-lg">:</span>
+              <select
+                :value="timePart(field.prop, 1)"
+                :disabled="field.disabled"
+                class="form-control w-24 font-mono"
+                :aria-label="`${field.label} menit`"
+                @change="setTimePart(field.prop, 1, $event.target.value)"
+              >
+                <option value="" disabled>Menit</option>
+                <option v-for="m in MINUTES" :key="m" :value="m">{{ m }}</option>
+              </select>
+              <span class="text-xs text-muted-foreground">(24 jam)</span>
+            </div>
 
             <!-- Date -->
             <Input
@@ -192,6 +211,21 @@ function isVisible(field) {
 }
 
 const formData = reactive({})
+
+const pad2 = (n) => String(n).padStart(2, '0')
+const HOURS = Array.from({ length: 24 }, (_, i) => pad2(i))
+const MINUTES = Array.from({ length: 60 }, (_, i) => pad2(i))
+
+// "HH:MM" or "HH:MM:SS" -> part 0 (jam) / 1 (menit)
+function timePart(prop, idx) {
+  return String(formData[prop] || '').split(':')[idx] || ''
+}
+
+function setTimePart(prop, idx, value) {
+  const parts = [timePart(prop, 0) || '00', timePart(prop, 1) || '00']
+  parts[idx] = value
+  formData[prop] = `${parts[0]}:${parts[1]}`
+}
 const errors = reactive({})
 const ipScanning = reactive({})
 const ipScanResults = reactive({})
