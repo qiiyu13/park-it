@@ -39,6 +39,7 @@ class VehicleTypeBase(BaseModel):
     first_block_hours: int = Field(default=1, ge=1, le=24)
     step_hours: int = Field(default=1, ge=1, le=24)
     grace_period_minutes: int = Field(default=15, ge=0, le=1440)
+    member_monthly_fee: int = Field(default=0, ge=0)
 
 
 class VehicleTypeCreate(VehicleTypeBase):
@@ -62,6 +63,7 @@ class VehicleTypeUpdate(BaseModel):
     first_block_hours: int | None = Field(None, ge=1, le=24)
     step_hours: int | None = Field(None, ge=1, le=24)
     grace_period_minutes: int | None = Field(None, ge=0, le=1440)
+    member_monthly_fee: int | None = Field(None, ge=0)
 
     _fold = model_validator(mode="before")(fold_hourly)
 

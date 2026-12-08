@@ -20,6 +20,8 @@ def export_summary_csv(report: SummaryReport) -> bytes:
     writer.writerow(["Average Fee", report.average_fee])
     writer.writerow(["Active Transactions", report.active_transactions])
     writer.writerow(["Completed Transactions", report.completed_transactions])
+    writer.writerow(["Membership Revenue", report.membership_revenue])
+    writer.writerow(["Membership Payments", report.membership_payments])
     return output.getvalue().encode("utf-8-sig")
 
 
@@ -47,6 +49,8 @@ def export_summary_xlsx(report: SummaryReport) -> bytes:
         ["Average Fee", report.average_fee],
         ["Active Transactions", report.active_transactions],
         ["Completed Transactions", report.completed_transactions],
+        ["Membership Revenue", report.membership_revenue],
+        ["Membership Payments", report.membership_payments],
     ]
 
     for i, row in enumerate(rows, start=3):
@@ -96,6 +100,8 @@ def export_summary_pdf(
         ["Average Fee", f"Rp {report.average_fee:,.2f}"],
         ["Active Transactions", f"{report.active_transactions:,}"],
         ["Completed Transactions", f"{report.completed_transactions:,}"],
+        ["Membership Revenue", f"Rp {report.membership_revenue:,}"],
+        ["Membership Payments", f"{report.membership_payments:,}"],
     ]
 
     table = Table(data, colWidths=[250, 200])
@@ -114,3 +120,39 @@ def export_summary_pdf(
     elements.append(table)
     doc.build(elements)
     return output.getvalue()
+
+
+def export_member_payments_xlsx(
+    items: list[dict], site_name: str, date_from: date, date_to: date
+) -> bytes:
+    """Member fee payments in a date range; void rows listed but left out of the total."""
+    from openpyxl import Workbook
+    from openpyxl.styles import Font
+
+    wb = Workbook()
+    ws = wb.active
+    ws.title = "Pembayaran Member"
+    ws.append(["PEMBAYARAN MEMBER"])
+    ws.append([site_name])
+    ws.append([f"Periode: {date_from:%d/%m/%Y} s/d {date_to:%d/%m/%Y}"])
+    ws.append([])
+    ws.append(["No. Nota", "Tanggal", "Nama", "No. Kartu", "Plat", "Jenis", "Bulan",
+               "Berlaku dari", "Berlaku sampai", "Petugas", "Status", "Jumlah (Rp)"])
+    for cell in ws[5]:
+        cell.font = Font(bold=True)
+    for i in items:
+        ws.append([
+            i["receipt_no"], i["paid_at"][:16].replace("T", " "), i["member_name"],
+            i["card_number"], i["plate_number"], i["vehicle_type"], i["months"],
+            i["period_from"], i["period_to"], i["operator_name"],
+            f"BATAL: {i['void_reason']}" if i["is_void"] else "OK", i["amount"],
+        ])
+        ws.cell(ws.max_row, 12).number_format = "#,##0"
+    ws.append(["JUMLAH", *[""] * 10, sum(i["amount"] for i in items if not i["is_void"])])
+    ws.cell(ws.max_row, 12).number_format = "#,##0"
+    for cell in ws[ws.max_row]:
+        cell.font = Font(bold=True)
+    ws["A1"].font = Font(bold=True, size=13)
+    out = io.BytesIO()
+    wb.save(out)
+    return out.getvalue()

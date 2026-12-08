@@ -154,6 +154,8 @@ async def get_summary_report(
         )
     ).one()
 
+    membership = await revenue_report.membership_by_day(db, date_from, date_to)
+
     total_revenue = int(paid.revenue)
     avg_fee = total_revenue / paid.completed if paid.completed else 0
 
@@ -167,6 +169,8 @@ async def get_summary_report(
         average_fee=round(avg_fee, 2),
         active_transactions=entered.active,
         completed_transactions=paid.completed,
+        membership_revenue=sum(amount for _n, amount in membership.values()),
+        membership_payments=sum(n for n, _amount in membership.values()),
     )
 
 

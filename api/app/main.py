@@ -237,6 +237,7 @@ def create_app() -> FastAPI:
         health,
         lost_tickets,
         manual_open_logs,
+        member_payments,
         members,
         operator_alerts,
         payments,
@@ -274,6 +275,7 @@ def create_app() -> FastAPI:
     app.include_router(areas.router, prefix="/api")
     app.include_router(emoney_readers.router, prefix="/api")
     app.include_router(members.router, prefix="/api")
+    app.include_router(member_payments.router, prefix="/api")
     app.include_router(transactions.router, prefix="/api")
     app.include_router(manual_open_logs.router, prefix="/api")
     app.include_router(abandoned_vehicles.router, prefix="/api")

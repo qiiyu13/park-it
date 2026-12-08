@@ -6,6 +6,9 @@ Yearly view = months x exit booths, plus the parking tax (setting
 
 A night shift that crosses midnight (22:00-06:00) counts toward the day it
 started, so 02:00 on the 2nd lands on the 1st, Malam.
+
+Member fees (member_payments) are reported beside parking, never inside it:
+the per-gate/vehicle-type totals and the parking tax stay parking-only.
 """
 
 import calendar
@@ -15,7 +18,15 @@ from datetime import date, timedelta
 from sqlalchemy import Date, Time, and_, case, cast, func, literal_column, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from api.app.models import Gate, ParkingTransaction, Setting, Shift, User, VehicleType
+from api.app.models import (
+    Gate,
+    MemberPayment,
+    ParkingTransaction,
+    Setting,
+    Shift,
+    User,
+    VehicleType,
+)
 from api.app.models.worker_session import WorkerSession
 from shared.config import get_settings
 
@@ -69,6 +80,17 @@ async def _rows(db: AsyncSession, first: date, last: date) -> list[tuple]:
         )
     )
     return [r for r in (await db.execute(q)).all() if first <= r[1] <= last]
+
+
+async def membership_by_day(db: AsyncSession, first: date, last: date) -> dict[date, tuple]:
+    """{local payment date: (count, amount)} for non-void member payments, both ends inclusive."""
+    day = cast(func.timezone(get_settings().app_timezone, MemberPayment.created_at), Date)
+    q = (
+        select(day, func.count(MemberPayment.id), func.coalesce(func.sum(MemberPayment.amount), 0))
+        .where(MemberPayment.is_void.is_(False), day >= first, day <= last)
+        .group_by(day)
+    )
+    return {d: (n, int(amount)) for d, n, amount in (await db.execute(q)).all()}
 
 
 async def _vehicle_types(db: AsyncSession, rows: list[tuple]) -> list[dict]:
@@ -164,11 +186,23 @@ async def daily_report(db: AsyncSession, year: int, month: int, gate_out_id: int
                     **cell,
                 })
             gate["days"].append({"date": day.isoformat(), "shifts": day_shifts, **day_bucket})
+    paid = await membership_by_day(db, first, last)
+    member_days = []
+    for d in range(last.day):
+        day = first + timedelta(days=d)
+        count, amount = paid.get(day, (0, 0))
+        member_days.append({"date": day.isoformat(), "count": count, "total": amount})
     return {
         "year": year,
         "month": month,
         "vehicle_types": await _vehicle_types(db, rows),
         "gates": gates,
+        # Separate from parking (gate/type totals) and outside the parking tax.
+        "membership": {
+            "days": member_days,
+            "count": sum(d["count"] for d in member_days),
+            "total": sum(d["total"] for d in member_days),
+        },
         **grand,
     }
 
@@ -267,6 +301,26 @@ def daily_xlsx(report: dict, site_name: str) -> bytes:
         ws["A1"].font = Font(bold=True, size=13)
         ws.column_dimensions["A"].width = 12
         ws.column_dimensions["C"].width = 22
+    membership = report.get("membership")
+    if membership:
+        ws = wb.create_sheet(_sheet_title("Iuran Member", used))
+        ws.append([f"IURAN MEMBER — {period.upper()}"])
+        ws.append([site_name])
+        ws.append([])
+        ws.append(["Tanggal", "Jumlah bayar", "Iuran member (Rp)"])
+        for cell in ws[4]:
+            cell.font = bold
+        for day in membership["days"]:
+            ws.append([date.fromisoformat(day["date"]), day["count"], day["total"]])
+            ws.cell(ws.max_row, 1).number_format = "DD/MM/YYYY"
+            ws.cell(ws.max_row, 3).number_format = "#,##0"
+        ws.append(["JUMLAH", membership["count"], membership["total"]])
+        ws.cell(ws.max_row, 3).number_format = "#,##0"
+        for cell in ws[ws.max_row]:
+            cell.font = bold
+        ws["A1"].font = Font(bold=True, size=13)
+        ws.column_dimensions["A"].width = 12
+        ws.column_dimensions["C"].width = 18
     out = io.BytesIO()
     wb.save(out)
     return out.getvalue()
