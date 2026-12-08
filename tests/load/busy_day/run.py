@@ -27,7 +27,6 @@ import secrets
 import shutil
 import signal
 import socket
-import statistics
 import subprocess
 import sys
 import tempfile
@@ -244,7 +243,7 @@ class Stack:
         self.procs["redis"] = subprocess.Popen(
             ["redis-server", "--port", str(self.redis_port), "--bind", "127.0.0.1", "--save", "",
              "--appendonly", "no", "--dir", str(self.tmp), "--enable-debug-command", "local"],
-            stdout=open(self.logs / "redis.log", "ab"), stderr=subprocess.STDOUT,
+            stdout=open(self.logs / "redis.log", "ab"), stderr=subprocess.STDOUT,  # noqa: SIM115 - child owns it
             start_new_session=True,
         )
         self.redis_started = True
@@ -275,7 +274,7 @@ class Stack:
         else:
             cmd = self.COMMANDS[name](self)
             env = {**self.env, **(self.SMALL_POOL if name in ("events", "worker") else {})}
-        log = open(self.logs / f"{name.replace(':', '_')}.log", "ab")
+        log = open(self.logs / f"{name.replace(':', '_')}.log", "ab")  # noqa: SIM115 - child owns it
         log.write(f"\n===== start {datetime.now(TZ).isoformat()} =====\n".encode())
         log.flush()
         self.procs[name] = subprocess.Popen(cmd, cwd=ROOT, env=env, stdout=log,
