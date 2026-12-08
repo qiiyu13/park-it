@@ -6,6 +6,8 @@
     />
 
     <GateHeartbeatPanel />
+
+    <GateInLiveCards class="mt-6" />
   </div>
 </template>
 

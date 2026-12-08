@@ -99,7 +99,6 @@ import { ref, computed, onMounted, onUnmounted, markRaw } from 'vue'
 import {
   LayoutGrid,
   Monitor,
-  LogIn,
   FileText,
   Users,
   BarChart3,
@@ -124,8 +123,7 @@ let clockTimer = null
 // markRaw on icon components — they never need reactivity tracking.
 const operatorItems = [
   { path: '/pos', label: 'POS Kiosk', icon: markRaw(Monitor) },
-  { path: '/gate-in', label: 'Gate In', icon: markRaw(LogIn) },
-  { path: '/gates-status', label: 'Gate Status', icon: markRaw(Activity) },
+  { path: '/gates-status', label: 'Monitor Gerbang', icon: markRaw(Activity) },
   { path: '/transaksi', label: 'Transaksi', icon: markRaw(FileText) },
   { path: '/notification', label: 'Notifikasi', icon: markRaw(Bell) },
 ]
@@ -133,8 +131,7 @@ const operatorItems = [
 const adminItems = [
   { path: '/', label: 'Dashboard', icon: markRaw(LayoutGrid) },
   { path: '/pos', label: 'POS Kiosk', icon: markRaw(Monitor) },
-  { path: '/gate-in', label: 'Gate In', icon: markRaw(LogIn) },
-  { path: '/gates-status', label: 'Gate Status', icon: markRaw(Activity) },
+  { path: '/gates-status', label: 'Monitor Gerbang', icon: markRaw(Activity) },
   { path: '/transaksi', label: 'Transaksi', icon: markRaw(FileText) },
   { path: '/member', label: 'Member', icon: markRaw(Users) },
   { path: '/shifts-schedule', label: 'Jadwal Shift', icon: markRaw(CalendarDays) },
@@ -155,8 +152,7 @@ const pageTitle = computed(() => {
   const titles = {
     '/': 'Dashboard',
     '/pos': 'POS — Gate Out',
-    '/gate-in': 'Gate In Monitor',
-    '/gates-status': 'Gate Status',
+    '/gates-status': 'Monitor Gerbang',
     '/transaksi': 'Transaksi',
     '/shifts-schedule': 'Jadwal Shift',
     '/personnel': 'Personil',
