@@ -179,7 +179,7 @@
           <label class="text-sm font-semibold text-foreground">Peran perangkat</label>
           <select
             v-model="serialRole"
-            class="form-control w-full sm:w-72"
+            class="form-control w-full sm:w-96"
           >
             <option v-for="r in serialRoles" :key="r.value" :value="r.value">{{ r.label }}</option>
           </select>
@@ -299,7 +299,7 @@ const testingGateId = ref(null)
 // Serial Tools: detect ports + pin a stable /dev/parking-<role> symlink. Roles
 // match scripts/detect-serial-devices.sh (ROLE_NAMES).
 const serialRoles = [
-  { value: 'gate', label: 'Controller Gate (RS232/USB)' },
+  { value: 'gate', label: 'Relay palang / Controller gate (USB-serial)' },
   { value: 'rfid', label: 'RFID Reader' },
   { value: 'emoney', label: 'E-Money Reader (PASSTI)' },
   { value: 'printer', label: 'Printer Struk Termal' },

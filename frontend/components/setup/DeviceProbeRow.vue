@@ -5,7 +5,7 @@
         <div class="flex gap-2">
           <select
             v-model="localDevice"
-            class="form-control flex-1 font-mono"
+            class="form-control min-w-0 flex-1 font-mono"
             @change="emitUpdate"
           >
             <option value="">— pilih perangkat —</option>
@@ -18,6 +18,7 @@
             type="button"
             variant="outline"
             size="sm"
+            class="h-10 shrink-0 whitespace-nowrap px-3"
             :disabled="detecting"
             @click="detect"
           >
@@ -69,7 +70,7 @@
       <button class="ml-2 underline" @click="pinConfirmFor = ''">Batal</button>
     </p>
 
-    <div v-else class="flex flex-wrap items-end gap-2">
+    <div v-if="type !== 'serial'" class="flex flex-wrap items-end gap-2">
       <WizardField label="Host / IP" class="flex-1 min-w-[200px]">
         <div class="flex gap-2">
           <select
