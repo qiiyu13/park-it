@@ -26,6 +26,11 @@ class TransactionListItem(BaseModel):
     shift_name: str | None
     operator_name: str | None
     duration_minutes: int | None = None
+    # Detail dialog: entry/exit photos and context.
+    entry_snapshot_id: int | None = None
+    exit_snapshot_id: int | None = None
+    is_lost_ticket: bool = False
+    notes: str | None = None
 
     @classmethod
     def model_validate(cls, obj, **kwargs):
@@ -49,7 +54,11 @@ class TransactionListItem(BaseModel):
             "paid_amount": obj.paid_amount,
             "status": obj.status,
             "shift_name": obj.shift.name if obj.shift else None,
-            "operator_name": obj.operator.username if obj.operator else None,
+            "operator_name": (obj.operator.full_name or obj.operator.username) if obj.operator else None,
             "duration_minutes": duration,
+            "entry_snapshot_id": obj.entry_snapshot_id,
+            "exit_snapshot_id": obj.exit_snapshot_id,
+            "is_lost_ticket": bool(obj.is_lost_ticket),
+            "notes": obj.notes,
         }
         return cls(**data)

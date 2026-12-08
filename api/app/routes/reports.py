@@ -44,6 +44,69 @@ def _local_bounds(date_from: date, date_to: date) -> tuple[datetime, datetime]:
     return start, end
 
 
+@router.get("/summary/series")
+async def get_summary_series(
+    date_from: date = Query(...),
+    date_to: date = Query(...),
+    db: AsyncSession = Depends(get_db, scope="function"),
+    current_user: dict = Depends(require_admin),
+) -> dict:
+    """Chart data for the summary tab (local dates, both inclusive).
+
+    daily: revenue (paid exits) and vehicles in/out per day, zero-filled.
+    hourly: entries / paid exits per hour of day over the whole range.
+    by_vehicle_type: paid exits and revenue per vehicle type.
+    """
+    if date_to < date_from:
+        raise HTTPException(status_code=400, detail="date_to before date_from")
+    if (date_to - date_from).days > 366:
+        raise HTTPException(status_code=400, detail="Rentang maksimal 1 tahun")
+    tz = get_settings().app_timezone
+    pt = ParkingTransaction
+    entry_local = func.timezone(tz, pt.entry_time)
+    exit_local = func.timezone(tz, pt.exit_time)
+    paid = pt.status == "COMPLETED"
+
+    def in_range(col):
+        return (func.date(col) >= date_from) & (func.date(col) <= date_to)
+
+    entries_day = dict((await db.execute(
+        select(func.date(entry_local), func.count()).where(in_range(entry_local))
+        .group_by(func.date(entry_local))
+    )).all())
+    exits_day = {d: (n, rev or 0) for d, n, rev in (await db.execute(
+        select(func.date(exit_local), func.count(), func.sum(pt.fee))
+        .where(paid, in_range(exit_local)).group_by(func.date(exit_local))
+    )).all()}
+    daily = []
+    d = date_from
+    while d <= date_to:
+        n_out, rev = exits_day.get(d, (0, 0))
+        daily.append({"date": d.isoformat(), "revenue": int(rev), "entries": entries_day.get(d, 0), "exits": n_out})
+        d += timedelta(days=1)
+
+    hour = func.extract("hour", entry_local)
+    entries_hour = {int(h): n for h, n in (await db.execute(
+        select(hour, func.count()).where(in_range(entry_local)).group_by(hour)
+    )).all()}
+    hour_out = func.extract("hour", exit_local)
+    exits_hour = {int(h): n for h, n in (await db.execute(
+        select(hour_out, func.count()).where(paid, in_range(exit_local)).group_by(hour_out)
+    )).all()}
+    hourly = [{"hour": h, "entries": entries_hour.get(h, 0), "exits": exits_hour.get(h, 0)} for h in range(24)]
+
+    by_type = [
+        {"name": name or "Tanpa jenis", "count": n, "revenue": int(rev or 0)}
+        for name, n, rev in (await db.execute(
+            select(VehicleType.name, func.count(), func.sum(pt.fee))
+            .select_from(pt).outerjoin(VehicleType, VehicleType.id == pt.vehicle_type_id)
+            .where(paid, in_range(exit_local))
+            .group_by(VehicleType.name).order_by(func.count().desc())
+        )).all()
+    ]
+    return {"daily": daily, "hourly": hourly, "by_vehicle_type": by_type}
+
+
 @router.get("/summary", response_model=SummaryReport)
 async def get_summary_report(
     date_from: date = Query(...),

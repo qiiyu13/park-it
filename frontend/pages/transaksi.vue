@@ -43,19 +43,73 @@
         @page-change="handleTransactionPageChange"
         @size-change="handleTransactionSizeChange"
       >
-        <template v-if="authStore.isAdmin" #row-actions="{ row }">
+        <template #row-actions="{ row }">
           <Button
-            v-if="row.status === 'ACTIVE'"
             variant="ghost"
-            size="sm"
-            class="text-muted-foreground hover:bg-destructive/10 hover:text-destructive"
-            @click="openVoid(row)"
+            size="icon-sm"
+            class="size-8 text-muted-foreground"
+            title="Detail transaksi"
+            aria-label="Detail transaksi"
+            @click="detail = row"
           >
-            Batalkan
+            <svg class="h-4 w-4" viewBox="0 0 24 24" fill="currentColor" aria-hidden="true">
+              <circle cx="12" cy="5" r="2" /><circle cx="12" cy="12" r="2" /><circle cx="12" cy="19" r="2" />
+            </svg>
           </Button>
         </template>
       </DataTable>
     </div>
+
+    <!-- Transaction detail: everything about one ticket, with entry/exit photos -->
+    <Dialog :open="!!detail" @update:open="(v) => { if (!v) detail = null }">
+      <DialogContent class="max-w-3xl">
+        <DialogHeader>
+          <DialogTitle>
+            Detail transaksi
+            <span class="font-mono">{{ detail?.barcode || detail?.card_number || '' }}</span>
+          </DialogTitle>
+        </DialogHeader>
+
+        <div v-if="detail" class="grid gap-3 sm:grid-cols-2">
+          <figure v-for="side in detailPhotos" :key="side.label" class="space-y-1">
+            <figcaption class="text-xs font-semibold text-muted-foreground">
+              {{ side.label }} · {{ side.gate || '-' }} · {{ fmtTime(side.time) }}
+            </figcaption>
+            <a v-if="side.id && !brokenPhoto[side.id]" :href="`/api/snapshots/${side.id}/image`" target="_blank" rel="noopener">
+              <img
+                :src="`/api/snapshots/${side.id}/image`"
+                :alt="`Foto ${side.label.toLowerCase()}`"
+                class="aspect-video w-full rounded-md bg-muted object-cover"
+                @error="brokenPhoto[side.id] = true"
+              >
+            </a>
+            <div v-else class="flex aspect-video w-full items-center justify-center rounded-md bg-muted text-xs text-muted-foreground">
+              {{ side.id ? 'Foto tidak tersedia' : 'Tidak ada foto' }}
+            </div>
+          </figure>
+        </div>
+
+        <dl v-if="detail" class="grid grid-cols-2 gap-x-6 gap-y-1.5 text-sm sm:grid-cols-4">
+          <template v-for="f in detailFields" :key="f.label">
+            <dt class="text-muted-foreground">{{ f.label }}</dt>
+            <dd class="font-medium text-foreground">{{ f.value }}</dd>
+          </template>
+        </dl>
+        <p v-if="detail?.notes" class="rounded-md bg-muted px-3 py-2 text-xs text-muted-foreground">{{ detail.notes }}</p>
+
+        <DialogFooter>
+          <Button
+            v-if="authStore.isAdmin && detail?.status === 'ACTIVE'"
+            variant="ghost"
+            class="mr-auto text-muted-foreground hover:bg-destructive/10 hover:text-destructive"
+            @click="openVoid(detail); detail = null"
+          >
+            Batalkan tiket
+          </Button>
+          <Button variant="outline" @click="detail = null">Tutup</Button>
+        </DialogFooter>
+      </DialogContent>
+    </Dialog>
 
     <Dialog :open="!!voidTarget" @update:open="(v) => { if (!v) voidTarget = null }">
       <DialogContent class="max-w-sm">
@@ -146,6 +200,40 @@ async function submitVoid() {
   }
 }
 const { formatCurrency } = useFormatters()
+
+// Detail dialog ("⋮" on each row).
+const detail = ref(null)
+const brokenPhoto = reactive({})
+const STATUS_LABEL = { ACTIVE: 'Aktif', COMPLETED: 'Selesai', VOID: 'Dibatalkan', LOST_CONTACT: 'Lost contact' }
+const METHOD_LABEL = { CASH: 'Tunai', RFID_MEMBER: 'Member', EMONEY: 'E-Money' }
+function fmtTime(v) {
+  return v ? new Date(v).toLocaleString('id-ID') : '-'
+}
+function fmtDuration(min) {
+  if (min == null) return '-'
+  return min >= 60 ? `${Math.floor(min / 60)} jam ${min % 60} mnt` : `${min} mnt`
+}
+const detailPhotos = computed(() => [
+  { label: 'Masuk', id: detail.value?.entry_snapshot_id, gate: detail.value?.gate_in_name, time: detail.value?.entry_time },
+  { label: 'Keluar', id: detail.value?.exit_snapshot_id, gate: detail.value?.gate_out_name, time: detail.value?.exit_time },
+])
+const detailFields = computed(() => {
+  const d = detail.value
+  if (!d) return []
+  return [
+    { label: 'Status', value: STATUS_LABEL[d.status] || d.status },
+    { label: 'Jenis', value: d.vehicle_type_name || '-' },
+    { label: 'Plat', value: d.plate_number || '-' },
+    { label: 'Kartu', value: d.card_number || '-' },
+    { label: 'Durasi', value: fmtDuration(d.duration_minutes) },
+    { label: 'Metode', value: METHOD_LABEL[d.payment_method] || d.payment_method || '-' },
+    { label: 'Tarif', value: d.fee != null ? formatCurrency(d.fee) : '-' },
+    { label: 'Dibayar', value: d.paid_amount != null ? formatCurrency(d.paid_amount) : '-' },
+    { label: 'Shift', value: d.shift_name || '-' },
+    { label: 'Petugas', value: d.operator_name || '-' },
+    { label: 'Tiket hilang', value: d.is_lost_ticket ? 'Ya' : 'Tidak' },
+  ]
+})
 
 // Gate id/code → name lookup so log tables show "Gate Keluar 1" not "5"/"GOUT-01".
 const gateNameMap = ref({})

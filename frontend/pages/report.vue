@@ -33,6 +33,7 @@
         <StatCard label="Transaksi Selesai" :value="summaryReport.completed_transactions.toLocaleString('id-ID')" />
       </div>
       <div v-else class="py-12 text-center font-medium text-muted-foreground">Pilih rentang tanggal untuk melihat laporan</div>
+      <ReportSummaryCharts v-if="summaryReport" :key="reloadKey" class="mb-4" :date-from="dateFrom" :date-to="dateTo" />
       <div class="flex gap-2">
         <Button size="sm" variant="outline" @click="exportReport('csv')">Export CSV</Button>
         <Button size="sm" variant="outline" @click="exportReport('xlsx')">Export Excel</Button>
