@@ -235,6 +235,7 @@ const vehicleTypeColumns = [
   },
   { prop: 'max_daily_cap', label: 'Maks 24 jam', width: 120, formatter: (v, row) => row.tariff_mode === 'flat' || !v ? '-' : formatCurrency(v) },
   { prop: 'lost_ticket_penalty', label: 'Denda Hilang', width: 120, formatter: (v) => v ? formatCurrency(v) : '-' },
+  { prop: 'member_monthly_fee', label: 'Iuran Member', width: 120, formatter: (v) => v ? formatCurrency(v) : '-' },
 ]
 // Mode and free minutes first (Romi, 2026-12-03); flat only needs one price,
 // the per-hour, daily max and overnight fields belong to progresif.
@@ -258,6 +259,7 @@ const vehicleTypeFields = [
   },
   { prop: 'overnight_tariff', label: 'Tarif inap (IDR)', type: 'number', default: 0, showIf: (f) => isProgressive(f) && f.overnight_mode && f.overnight_mode !== 'none' },
   { prop: 'lost_ticket_penalty', label: 'Denda Tiket Hilang (IDR)', type: 'number', default: 0 },
+  { prop: 'member_monthly_fee', label: 'Iuran member per bulan (IDR)', type: 'number', default: 0 },
 ]
 
 const shifts = ref([])

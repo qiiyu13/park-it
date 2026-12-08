@@ -17,6 +17,9 @@ class SummaryReport(BaseModel):
     average_fee: float
     active_transactions: int
     completed_transactions: int
+    # Member fees, kept out of total_revenue (parking only).
+    membership_revenue: int = 0
+    membership_payments: int = 0
 
 
 class EmoneyReport(BaseModel):

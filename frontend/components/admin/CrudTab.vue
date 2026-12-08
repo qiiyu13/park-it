@@ -7,7 +7,11 @@
       @add="page.openCreate()"
       @edit="page.openEdit"
       @delete="page.confirmDelete"
-    />
+    >
+      <template v-if="$slots['row-actions']" #row-actions="{ row }">
+        <slot name="row-actions" :row="row" />
+      </template>
+    </DataTable>
     <CrudModal
       v-model="modalVisible"
       :title="editing ? `Edit ${page.label}` : `Tambah ${page.label}`"

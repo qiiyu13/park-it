@@ -31,6 +31,7 @@
         <StatCard label="Tarif Rata-rata" :value="formatCurrency(Math.round(summaryReport.average_fee))" />
         <StatCard label="Transaksi Aktif" :value="summaryReport.active_transactions.toLocaleString('id-ID')" />
         <StatCard label="Transaksi Selesai" :value="summaryReport.completed_transactions.toLocaleString('id-ID')" />
+        <StatCard label="Pendapatan Member" :value="formatCurrency(summaryReport.membership_revenue)" />
       </div>
       <div v-else class="py-12 text-center font-medium text-muted-foreground">Pilih rentang tanggal untuk melihat laporan</div>
       <ReportSummaryCharts v-if="summaryReport" :key="reloadKey" class="mb-4" :date-from="dateFrom" :date-to="dateTo" />
@@ -116,6 +117,7 @@
     <ReportGateActivity v-if="activeTab === 'activity'" :date-from="dateFrom" :date-to="dateTo" :reload-key="reloadKey" />
     <ReportAccessLog v-if="activeTab === 'access'" :date-from="dateFrom" :date-to="dateTo" :reload-key="reloadKey" />
     <ReportMemberList v-if="activeTab === 'members'" />
+    <ReportMemberPayments v-if="activeTab === 'member-payments'" :date-from="dateFrom" :date-to="dateTo" :reload-key="reloadKey" />
     <ReportGeneralLog v-if="activeTab === 'general'" :date-from="dateFrom" :date-to="dateTo" :reload-key="reloadKey" />
 
     <!-- Revenue: units and takings per day x shift x vehicle type, yearly recap + tax -->
@@ -156,6 +158,7 @@ const tabs = [
   { key: 'revenue', label: 'Pendapatan' },
   { key: 'lost', label: 'Karcis Hilang' },
   { key: 'members', label: 'Daftar Member' },
+  { key: 'member-payments', label: 'Pembayaran Member' },
   { key: 'general', label: 'General Log' },
   { key: 'emoney', label: 'E-Money' },
 ]

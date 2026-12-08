@@ -14,6 +14,7 @@ from api.app.models.gate import Gate
 from api.app.models.lost_ticket_report import LostTicketReport
 from api.app.models.manual_open_log import ManualOpenLog
 from api.app.models.member import Member
+from api.app.models.member_payment import MemberPayment
 from api.app.models.operator_alert import OperatorAlert
 from api.app.models.parking_transaction import ParkingTransaction
 from api.app.models.pos import Pos
@@ -40,6 +41,7 @@ __all__ = [
     "LostTicketReport",
     "ManualOpenLog",
     "Member",
+    "MemberPayment",
     "OperatorAlert",
     "ParkingTransaction",
     "Pos",

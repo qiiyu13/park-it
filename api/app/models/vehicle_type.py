@@ -51,6 +51,11 @@ class VehicleType(Base, IntPKMixin, TimestampMixin):
         Integer, default=1, server_default="1", nullable=False
     )
 
+    # Paid membership fee per month (0 = no fee configured).
+    member_monthly_fee: Mapped[int] = mapped_column(
+        Integer, default=0, server_default="0", nullable=False
+    )
+
     # Stays at or under this many minutes are free (0 = pay from minute one).
     grace_period_minutes: Mapped[int] = mapped_column(
         Integer, default=15, server_default="15", nullable=False
