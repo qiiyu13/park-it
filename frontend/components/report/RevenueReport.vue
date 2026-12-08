@@ -59,6 +59,38 @@
     </div>
     <p v-else-if="mode === 'daily' && daily" class="text-sm text-muted-foreground">Belum ada pos keluar.</p>
 
+    <!-- Member fees: site-wide, kept apart from parking takings and the parking tax -->
+    <div v-if="mode === 'daily' && daily?.membership" class="mt-6">
+      <h3 class="mb-2 text-sm font-semibold text-foreground">
+        Iuran member: {{ rp(daily.membership.total) }} ({{ daily.membership.count }} pembayaran, di luar pendapatan parkir)
+      </h3>
+      <div v-if="memberDays.length" class="overflow-x-auto rounded-lg border border-border">
+        <table class="w-full text-sm tabular-nums">
+          <thead class="bg-muted/50 text-xs text-muted-foreground">
+            <tr>
+              <th :class="th">Tanggal</th>
+              <th :class="th" class="text-right">Jumlah bayar</th>
+              <th :class="th" class="text-right">Iuran member</th>
+            </tr>
+          </thead>
+          <tbody>
+            <tr v-for="d in memberDays" :key="d.date" class="border-b border-border">
+              <td :class="td">{{ dayLabel(d.date) }}</td>
+              <td :class="td" class="text-right">{{ d.count }}</td>
+              <td :class="td" class="text-right">{{ rp(d.total) }}</td>
+            </tr>
+          </tbody>
+          <tfoot class="bg-muted/50 font-semibold">
+            <tr>
+              <td :class="td">JUMLAH</td>
+              <td :class="td" class="text-right">{{ daily.membership.count }}</td>
+              <td :class="td" class="text-right">{{ rp(daily.membership.total) }}</td>
+            </tr>
+          </tfoot>
+        </table>
+      </div>
+    </div>
+
     <!-- Yearly: months x exit booths, tax, then month-on-month visits -->
     <template v-if="mode === 'yearly' && yearly">
       <div class="overflow-x-auto rounded-lg border border-border">
@@ -155,6 +187,8 @@ const yearly = ref(null)
 const loading = ref(false)
 
 const types = computed(() => daily.value?.vehicle_types || [])
+// Only days with payments here; the Excel sheet lists every day.
+const memberDays = computed(() => daily.value?.membership?.days.filter((d) => d.count) || [])
 const gate = computed(() => daily.value?.gates.find((g) => g.id === gateId.value) || null)
 
 const rp = (v) => (v ?? 0).toLocaleString('id-ID')

@@ -2,18 +2,27 @@
   <div>
     <PageHeader title="Member" subtitle="Manajemen member RFID." />
 
-    <CrudTab :page="memberPage" />
+    <CrudTab :page="memberPage">
+      <template #row-actions="{ row }">
+        <Button size="sm" variant="outline" @click="payments.openPay(row)">Bayar</Button>
+        <Button size="sm" variant="ghost" @click="payments.openHistory(row)">Riwayat</Button>
+      </template>
+    </CrudTab>
+    <MemberPayments ref="payments" :vehicle-types="vehicleTypes" @paid="memberPage.load({ force: true })" />
   </div>
 </template>
 
 <script setup>
 import { computed, onMounted, ref, watch } from 'vue'
 import CrudTab from '~/components/admin/CrudTab.vue'
+import MemberPayments from '~/components/admin/MemberPayments.vue'
+import { Button } from '~/components/ui/button'
 
 definePageMeta({ middleware: 'auth' })
 
 const { formatDate } = useFormatters()
 const vehicleTypes = ref([])
+const payments = ref(null)
 
 // is_active alone hides expired members, who the entry gate rejects.
 function memberStatus(isActive, row) {
