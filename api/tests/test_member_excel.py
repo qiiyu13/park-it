@@ -146,3 +146,4 @@ async def test_template_downloads(client, motor):
     wb = load_workbook(io.BytesIO(resp.content))
     assert wb.sheetnames == ["Member", "Petunjuk"]
     assert wb["Member"]["D2"].value == "Motor"
+    assert wb["Member"].column_dimensions["A"].number_format == "@"

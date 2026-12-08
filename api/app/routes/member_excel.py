@@ -104,9 +104,12 @@ def _write_sheet(ws: Worksheet, rows: list[list[Any]], row_font: Font | None = N
                 cell.number_format = DATE_FMT
             if row_font:
                 cell.font = row_font
-    # Card numbers stay text so leading zeros survive editing in Excel.
-    for (cell,) in ws.iter_rows(min_col=1, max_col=1):
-        cell.number_format = "@"
+    # Card numbers and phones stay text so leading zeros survive editing in Excel,
+    # including rows typed in later (column style, not just existing cells).
+    for col in ("A", "E"):
+        ws.column_dimensions[col].number_format = "@"
+        for (cell,) in ws.iter_rows(min_col=ord(col) - 64, max_col=ord(col) - 64):
+            cell.number_format = "@"
 
 
 def _xlsx(wb: Workbook, filename: str) -> Response:

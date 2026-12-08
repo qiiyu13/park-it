@@ -19,6 +19,7 @@
           aria-label="File Excel member"
           class="text-sm"
           :disabled="importBusy"
+          @click="$event.target.value = ''"
           @change="checkImport"
         >
         <p v-if="importBusy" class="text-sm text-muted-foreground">Memproses…</p>
