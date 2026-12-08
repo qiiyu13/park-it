@@ -478,6 +478,12 @@ class Http:
         t0 = now()
         try:
             r = await self.c.request(method, path, **kw)
+            if r.status_code == 401 and not path.startswith("/api/auth/"):
+                # Same as frontend useApi: refresh the session once, retry.
+                # (Access tokens last 30 min by default.)
+                rr = await self.c.post("/api/auth/refresh")
+                if rr.status_code == 200:
+                    r = await self.c.request(method, path, **kw)
             self.m.http[label or path].append((t0, r.status_code, now() - t0))
             return r
         except Exception as e:
