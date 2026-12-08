@@ -21,7 +21,7 @@
         <div class="mb-2 flex items-center justify-between text-sm">
           <span class="font-mono font-semibold text-foreground">{{ r.plate_number || r.ticket || '-' }}</span>
           <span :class="r.is_member ? 'bg-primary/15 text-foreground' : 'bg-muted text-muted-foreground'" class="rounded-full px-2 py-0.5 text-xs font-medium">
-            {{ r.is_member ? r.member_name || 'Member' : 'Tamu' }}
+            {{ r.is_member ? r.member_name || 'Member' : 'Umum' }}
           </span>
         </div>
         <div class="grid grid-cols-2 gap-2">
@@ -67,7 +67,7 @@ const props = defineProps({
 const { fetchApi } = useApi()
 const KINDS = [
   { value: 'all', label: 'Semua' },
-  { value: 'guest', label: 'Tamu' },
+  { value: 'guest', label: 'Umum' },
   { value: 'member', label: 'Member' },
 ]
 const LIMIT = 50
@@ -84,7 +84,7 @@ const dt = (v) => (v ? new Date(v).toLocaleString('id-ID') : '-')
 const rp = (v) => (v ? `Rp ${v.toLocaleString('id-ID')}` : '-')
 const columns = [
   { prop: 'ticket', label: 'Tiket/Kartu', width: 150 },
-  { prop: 'is_member', label: 'Jenis', width: 150, formatter: (v, r) => (v ? `Member · ${r.member_name || '-'}` : 'Tamu') },
+  { prop: 'is_member', label: 'Jenis', width: 150, formatter: (v, r) => (v ? `Member · ${r.member_name || '-'}` : 'Umum') },
   { prop: 'plate_number', label: 'Plat', width: 110, formatter: (v) => v || '-' },
   { prop: 'vehicle_type', label: 'Kendaraan', width: 100, formatter: (v) => v || '-' },
   { prop: 'gate_in', label: 'Gate Masuk', width: 130, formatter: (v) => v || '-' },

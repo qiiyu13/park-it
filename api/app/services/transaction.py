@@ -421,6 +421,15 @@ async def complete_exit_transaction(
     """
     now = datetime.now(UTC)
 
+    # The booth PC is often logged in with one shared account (admin); the
+    # cashier who actually took the money is the worker on this gate's shift
+    # session. Fall back to the logged-in account when nobody checked in.
+    from api.app.services.worker_session import get_active_session
+
+    session = await get_active_session(db, gate_out_id)
+    if session is not None:
+        operator_id = session.worker_id
+
     transaction.gate_out_id = gate_out_id
     transaction.exit_time = now
     transaction.payment_method = payment_method

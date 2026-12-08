@@ -133,7 +133,7 @@ def access_log_xlsx(report: dict, title: str) -> bytes:
 
     for i, r in enumerate(report["items"], 1):
         ws.append([
-            i, r["ticket"], "Member" if r["is_member"] else "Tamu", r["member_name"],
+            i, r["ticket"], "Member" if r["is_member"] else "Umum", r["member_name"],
             r["plate_number"], r["vehicle_type"], r["gate_in"], local(r["entry_time"]),
             r["gate_out"], local(r["exit_time"]), r["fee"],
         ])

@@ -594,7 +594,7 @@ async def export_access_log(
     report = await access_report.access_log(
         db, start, end, gate_id=gate_id, kind=kind, limit=20000
     )
-    label = {"all": "Semua", "guest": "Tamu", "member": "Member"}[kind]
+    label = {"all": "Semua", "guest": "Umum", "member": "Member"}[kind]
     title = f"LOG AKSES {label.upper()} — {date_from:%d/%m/%Y} s/d {date_to:%d/%m/%Y}"
     return _xlsx(access_report.access_log_xlsx(report, title), f"Log_Akses_{label}_{date_from}_{date_to}.xlsx")
 

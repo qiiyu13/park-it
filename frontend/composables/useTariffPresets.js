@@ -66,7 +66,7 @@ export function useTariffPresets() {
     {
       id: 'apartment',
       name: 'Apartemen / Komplek',
-      description: 'Member-friendly, tarif tamu sederhana.',
+      description: 'Member-friendly, tarif umum sederhana.',
       items: [
         {
           name: 'Motor',

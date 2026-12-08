@@ -34,15 +34,15 @@ const columns = [
   { prop: 'direction', label: 'Arah', width: 90, formatter: (v) => (v === 'IN' ? 'Masuk' : 'Keluar') },
   { prop: 'gate_name', label: 'Gate', width: 200 },
   { prop: 'gate_code', label: 'Kode', width: 110 },
-  { prop: 'guest', label: 'Tamu', width: 110 },
+  { prop: 'guest', label: 'Umum', width: 110 },
   { prop: 'member', label: 'Member', width: 110 },
   { prop: 'total', label: 'Total', width: 110 },
 ]
 const sum = (dir, key) => items.value.filter((i) => i.direction === dir).reduce((s, i) => s + i[key], 0)
 const cards = computed(() => [
-  { label: 'Masuk · Tamu', value: sum('IN', 'guest') },
+  { label: 'Masuk · Umum', value: sum('IN', 'guest') },
   { label: 'Masuk · Member', value: sum('IN', 'member') },
-  { label: 'Keluar · Tamu', value: sum('OUT', 'guest') },
+  { label: 'Keluar · Umum', value: sum('OUT', 'guest') },
   { label: 'Keluar · Member', value: sum('OUT', 'member') },
 ])
 
