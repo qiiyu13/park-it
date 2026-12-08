@@ -707,8 +707,9 @@ async function onBarcodeLookup(input) {
   const v = input?.trim()
   if (!v) return
 
-  // Lost ticket: operators type "xxxxx" (any case) like on Compass.
-  if (/^x{5}$/i.test(v)) {
+  // Lost ticket: operators type "xxxxx" (any case) like on Compass; on site
+  // they type six, so accept both.
+  if (/^x{5,6}$/i.test(v)) {
     requestLostTicket()
     return
   }
