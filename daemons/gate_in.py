@@ -13,6 +13,7 @@ import asyncio
 import contextlib
 import re
 import time
+import uuid
 from datetime import UTC, datetime
 from typing import Any
 
@@ -911,14 +912,21 @@ class GateInDaemon(BaseDaemon):
         try:
             from shared.redis import get_arq_redis
             arq_redis = await get_arq_redis()
-            await arq_redis.enqueue_job(
+            # Barcodes are recycled once a ticket is paid, and ARQ silently
+            # skips a job id it still remembers (keep_result ~1h): the id must
+            # be unique per ticket, not per barcode. Redelivered commands are
+            # already dropped as stale before reaching here.
+            job = await arq_redis.enqueue_job(
                 "print_ticket",
                 gate_id=self.gate_id,
                 barcode=barcode,
                 gate_name=gate_name,
                 print_config=print_config,
-                _job_id=f"print_ticket:{barcode}",
+                _job_id=f"print_ticket:{barcode}:{uuid.uuid4().hex[:12]}",
             )
+            if job is None:
+                logger.error("print_ticket_enqueue_skipped", gate_id=self.gate_id, barcode=barcode)
+                return False
             return True
         except Exception as e:
             logger.error("print_ticket_enqueue_failed", gate_id=self.gate_id, error=str(e))

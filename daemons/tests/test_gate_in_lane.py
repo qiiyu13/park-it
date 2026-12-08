@@ -69,6 +69,38 @@ async def test_print_ticket_reports_enqueue_failure(monkeypatch):
     assert await daemon._cmd_print_ticket("B1", "Gate") is False
 
 
+async def test_recycled_barcode_gets_its_own_print_job(monkeypatch):
+    """Load test found it: a paid barcode reissued within ARQ's keep_result
+    window reused job id print_ticket:<barcode>, ARQ skipped it, no ticket."""
+    import shared.redis
+
+    seen: set[str] = set()
+
+    async def enqueue_job(name, **kw):
+        job_id = kw["_job_id"]
+        if job_id in seen:
+            return None  # ARQ: job id still known -> silently not queued
+        seen.add(job_id)
+        return object()
+
+    arq = AsyncMock()
+    arq.enqueue_job = enqueue_job
+    monkeypatch.setattr(shared.redis, "get_arq_redis", AsyncMock(return_value=arq))
+    daemon = _daemon()
+    assert await daemon._cmd_print_ticket("38075", "Gate") is True
+    assert await daemon._cmd_print_ticket("38075", "Gate") is True  # next car, same barcode
+    assert len(seen) == 2
+
+
+async def test_print_ticket_skipped_job_is_a_failure(monkeypatch):
+    import shared.redis
+
+    arq = AsyncMock()
+    arq.enqueue_job = AsyncMock(return_value=None)
+    monkeypatch.setattr(shared.redis, "get_arq_redis", AsyncMock(return_value=arq))
+    assert await _daemon()._cmd_print_ticket("B1", "Gate") is False
+
+
 async def test_pr3_write_failure_runs_print_failed_fallback(no_sleep):
     daemon = _daemon(printer={"mode": "CONTROLLER_PASSTHROUGH"})
     daemon._send_controller_command = AsyncMock(return_value=False)
