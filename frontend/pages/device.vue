@@ -446,7 +446,7 @@ async function openGateRemotely(gate) {
     // empty POST body is rejected with 422 (surfaced as "[object Object]").
     await fetchApi(`/api/gates/${gate.id}/open`, {
       method: 'POST',
-      body: JSON.stringify({ reason: 'Manual open from device page' }),
+      body: JSON.stringify({ reason: 'Uji palang dari halaman Alat' }),
     })
     const { toast } = await import('vue-sonner')
     toast.success(`${gate.code} dibuka`)

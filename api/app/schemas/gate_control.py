@@ -1,10 +1,21 @@
 """Gate control schemas for manual open/close."""
 
-from pydantic import BaseModel, Field
+from typing import Annotated
+
+from pydantic import BaseModel, Field, StringConstraints
+
+# Every manual open is audited: a real reason (not blank, not a placeholder) is required.
+Reason = Annotated[str, StringConstraints(strip_whitespace=True, min_length=3, max_length=200)]
 
 
 class GateControlRequest(BaseModel):
-    """Request to manually open or close a gate."""
+    """Request to manually open a gate."""
+
+    reason: Reason
+
+
+class GateCloseRequest(BaseModel):
+    """Request to close a gate (DUAL relay mode only)."""
 
     reason: str = Field(default="operator", max_length=200)
 
@@ -14,7 +25,7 @@ class ManualOpenRequest(BaseModel):
 
     username: str = Field(..., max_length=50)
     password: str = Field(..., max_length=128)
-    reason: str = Field(default="manual open dari POS", max_length=200)
+    reason: Reason
 
 
 class GateControlResponse(BaseModel):

@@ -96,6 +96,17 @@ class TestGateControl:
         assert resp.status_code == 400
         assert "not active" in resp.json()["detail"].lower()
 
+    async def test_open_gate_requires_reason(self, client: AsyncClient, db_session: AsyncSession):
+        """Manual opens are audited: a missing or blank reason is refused before anything moves."""
+        gate = Gate(name="Reason Gate", code=_unique_code("RG"), direction="IN", is_active=True)
+        db_session.add(gate)
+        await db_session.commit()
+        await db_session.refresh(gate)
+
+        for body in ({}, {"reason": ""}, {"reason": "   "}, {"reason": "a "}):
+            resp = await client.post(f"/api/gates/{gate.id}/open", json=body)
+            assert resp.status_code == 422, body
+
     async def test_close_gate_success(self, client: AsyncClient, db_session: AsyncSession):
         """Should send close_gate command for DUAL relay gate."""
         code = _unique_code("DG")

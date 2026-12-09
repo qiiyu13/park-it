@@ -198,7 +198,7 @@ export const useGateStore = defineStore('gate', () => {
       const { fetchApi } = useApi()
       const res = await fetchApi(`/api/gates/${gateId}/open`, {
         method: 'POST',
-        body: JSON.stringify({ reason: 'operator' }),
+        body: JSON.stringify({ reason: 'Kendaraan sudah bayar, booth offline' }),
       })
       if (res.success) {
         awaitingGateOpen.value = false

@@ -18,7 +18,12 @@ from api.app.models.pos import Pos
 from api.app.models.user import User
 from api.app.schemas.common import SuccessResponse
 from api.app.schemas.gate import GateCreate, GateLaneConfigUpdate, GateResponse, GateUpdate
-from api.app.schemas.gate_control import GateControlRequest, GateControlResponse, ManualOpenRequest
+from api.app.schemas.gate_control import (
+    GateCloseRequest,
+    GateControlRequest,
+    GateControlResponse,
+    ManualOpenRequest,
+)
 from api.app.services.audit import log_action
 from api.app.services.gate_command import publish_command
 from api.app.services.snapshot_utils import enqueue_snapshots_for_gate, resolve_gate_cameras
@@ -470,7 +475,7 @@ async def manual_open_gate(
 @router.post("/{gate_id}/close", response_model=GateControlResponse)
 async def close_gate(
     gate_id: int,
-    req: GateControlRequest,
+    req: GateCloseRequest,
     request: Request,
     db: AsyncSession = Depends(get_db, scope="function"),
     current_user: dict = Depends(require_operator),

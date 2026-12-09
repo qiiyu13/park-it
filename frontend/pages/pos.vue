@@ -113,7 +113,7 @@
             :waiting-seconds="gateStore.waitingSeconds"
             :can-pay-rfid="gateStore.canPayRfid"
             :is-processing="isPaymentProcessing"
-            @manual-open="openGateAction"
+            @manual-open="requestManualOpen"
             @vehicle-left="vehicleLeftAction"
             @pay-cash="payCash"
             @pay-rfid="showRfidDialog = true"
