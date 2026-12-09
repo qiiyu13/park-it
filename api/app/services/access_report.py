@@ -6,7 +6,6 @@ exit gate on exit_time. A visit is a member visit when it carries a member
 card or member id; everything else is a guest (tamu).
 """
 
-import io
 from datetime import datetime
 from zoneinfo import ZoneInfo
 
@@ -114,13 +113,21 @@ async def gate_activity(db: AsyncSession, start: datetime, end: datetime) -> dic
 def access_log_xlsx(report: dict, title: str) -> bytes:
     from openpyxl import Workbook
 
-    from api.app.services.xlsx_style import finish, title_block
+    from api.app.services.xlsx_style import (
+        COUNT,
+        MONEY,
+        finish,
+        kpi_fill,
+        save,
+        subtotal,
+        title_block,
+    )
 
     wb = Workbook()
     ws = wb.active
     ws.title = "Log Akses"
     heading, _, period = title.partition(" — ")
-    start = title_block(ws, heading, report.get("site_name") or "", period or None)
+    start = title_block(ws, heading, report.get("site_name") or "", period or None, kpis=True)
     ws.append(["No", "Tiket / Kartu", "Jenis", "Nama member", "Plat", "Kendaraan",
                "Gate masuk", "Jam masuk", "Gate keluar", "Jam keluar", "Tarif (Rp)"])
 
@@ -135,10 +142,20 @@ def access_log_xlsx(report: dict, title: str) -> bytes:
             r["plate_number"], r["vehicle_type"], r["gate_in"], local(r["entry_time"]),
             r["gate_out"], local(r["exit_time"]), r["fee"],
         ])
-    paid = [r["fee"] for r in report["items"] if r["fee"]]
-    ws.append([None, f"JUMLAH ({len(report['items'])} kendaraan)", *[None] * 8, sum(paid)])
+    first, last = start + 2, ws.max_row
+    vehicles = subtotal(2, first, last, 103)  # 103 = COUNTA of visible (filtered) rows
+    count = vehicles[1:] if isinstance(vehicles, str) else "0"
+    ws.append([None, f'="JUMLAH ("&{count}&" kendaraan)"', *[None] * 8, subtotal(11, first, last)])
     finish(ws, header_rows=(start + 1,), total_rows=(ws.max_row,), datetime_cols=(8, 10),
            money_cols=(11,), count_cols=(1,), widths={1: 6}, landscape=True)
-    out = io.BytesIO()
-    wb.save(out)
-    return out.getvalue()
+
+    def kind(label: str):
+        return f'=COUNTIF(C{first}:C{last},"{label}")' if last >= first else 0
+
+    kpi_fill(ws, [
+        ("Kendaraan", f"={count}", COUNT),
+        ("Umum", kind("Umum"), COUNT),
+        ("Member", kind("Member"), COUNT),
+        ("Total tarif (Rp)", f"=K{ws.max_row}", MONEY),
+    ])
+    return save(wb)

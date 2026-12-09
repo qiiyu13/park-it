@@ -57,7 +57,15 @@ def export_summary_xlsx(
     from openpyxl import Workbook
     from openpyxl.styles import Font
 
-    from api.app.services.xlsx_style import COUNT, MONEY, finish, title_block
+    from api.app.services.xlsx_style import (
+        COUNT,
+        FONT,
+        MONEY_RP,
+        finish,
+        protect,
+        save,
+        title_block,
+    )
 
     wb = Workbook()
     ws = wb.active
@@ -65,18 +73,14 @@ def export_summary_xlsx(
     start = title_block(ws, "Ringkasan laporan parkir", site_name, _period(date_from, date_to))
     ws.append(["Bagian", "Keterangan", "Nilai"])
     header = start + 1
-    last_section = None
     for section, label, value, kind in _summary_rows(report):
-        ws.append([section if section != last_section else None, label, value])
+        ws.append([section, label, value])
         # Counts and money share the Nilai column: money rows carry "Rp".
-        ws.cell(ws.max_row, 3).number_format = f'"Rp" {MONEY}' if kind == "money" else COUNT
-        if section != last_section:
-            ws.cell(ws.max_row, 1).font = Font(bold=True)
-        last_section = section
-    finish(ws, header_rows=(header,), widths={1: 16, 2: 34, 3: 18}, landscape=False)
-    output = io.BytesIO()
-    wb.save(output)
-    return output.getvalue()
+        ws.cell(ws.max_row, 3).number_format = MONEY_RP if kind == "money" else COUNT
+        ws.cell(ws.max_row, 1).font = Font(name=FONT, bold=True)
+    finish(ws, header_rows=(header,), widths={1: 16, 2: 34, 3: 20}, landscape=False)
+    protect(ws)
+    return save(wb)
 
 
 def export_summary_pdf(
@@ -167,12 +171,20 @@ def export_member_payments_xlsx(
 
     from openpyxl import Workbook
 
-    from api.app.services.xlsx_style import finish, title_block
+    from api.app.services.xlsx_style import (
+        COUNT,
+        MONEY,
+        finish,
+        kpi_fill,
+        save,
+        title_block,
+    )
 
     wb = Workbook()
     ws = wb.active
     ws.title = "Pembayaran Member"
-    start = title_block(ws, "Pembayaran iuran member", site_name, _period(date_from, date_to))
+    start = title_block(ws, "Pembayaran iuran member", site_name, _period(date_from, date_to),
+                        kpis=True)
     ws.append(["No. Nota", "Tanggal", "Nama", "No. Kartu", "Plat", "Jenis", "Bulan",
                "Berlaku dari", "Berlaku sampai", "Petugas", "Status", "Jumlah (Rp)"])
     header = start + 1
@@ -183,10 +195,19 @@ def export_member_payments_xlsx(
             date.fromisoformat(str(i["period_from"])[:10]), date.fromisoformat(str(i["period_to"])[:10]),
             i["operator_name"], f"BATAL: {i['void_reason']}" if i["is_void"] else "Lunas", i["amount"],
         ])
-    paid = [i for i in items if not i["is_void"]]
-    ws.append([f"JUMLAH ({len(paid)} pembayaran)", *[None] * 10, sum(i["amount"] for i in paid)])
+    first, last = header + 1, ws.max_row
+    status, amount = f"K{first}:K{last}", f"L{first}:L{last}"
+    # Void payments stay listed but never count: totals sum "Lunas" rows only.
+    # No rows: literal zeros (the range would point at the total row itself).
+    paid_count = f'COUNTIF({status},"Lunas")' if items else "0"
+    paid_sum = f'SUMIF({status},"Lunas",{amount})' if items else "0"
+    void_count = f'COUNTIF({status},"BATAL*")' if items else "0"
+    ws.append([f'="JUMLAH ("&{paid_count}&" pembayaran lunas)"', *[None] * 10, f"={paid_sum}"])
     finish(ws, header_rows=(header,), total_rows=(ws.max_row,), money_cols=(12,), count_cols=(7,),
            date_cols=(8, 9), datetime_cols=(2,), text_cols=(4,), landscape=True)
-    out = io.BytesIO()
-    wb.save(out)
-    return out.getvalue()
+    kpi_fill(ws, [
+        ("Pembayaran lunas", f"={paid_count}", COUNT),
+        ("Total iuran (Rp)", f"={paid_sum}", MONEY),
+        ("Dibatalkan", f"={void_count}", COUNT),
+    ])
+    return save(wb)

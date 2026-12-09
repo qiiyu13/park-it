@@ -45,10 +45,11 @@ async def test_access_log_and_activity(db_session: AsyncSession):
 
     wb = openpyxl.load_workbook(io.BytesIO(ar.access_log_xlsx(everyone, "Log")))
     ws = wb.active
-    # 4-row title block, header, 3 vehicles, total row.
-    assert ws.max_row == 4 + 1 + 3 + 1
-    assert ws.cell(5, 2).value == "Tiket / Kartu"
-    assert str(ws.cell(ws.max_row, 2).value).startswith("JUMLAH (3")
+    # 4-row title block, 3-row KPI strip, header, 3 vehicles, total row (formulas).
+    assert ws.max_row == 4 + 3 + 1 + 3 + 1
+    assert ws.cell(8, 2).value == "Tiket / Kartu"
+    assert ws.cell(ws.max_row, 2).value == '="JUMLAH ("&SUBTOTAL(103,B9:B11)&" kendaraan)"'
+    assert list(ws.tables.values())[0].ref == "A8:K11"
 
 
 async def test_audit_log_list_serialises(db_session: AsyncSession):

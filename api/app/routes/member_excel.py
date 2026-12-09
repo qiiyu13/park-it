@@ -7,7 +7,8 @@ from typing import Any
 
 from fastapi import APIRouter, Depends, File, HTTPException, Query, Request, Response, UploadFile
 from openpyxl import Workbook, load_workbook
-from openpyxl.styles import Font
+from openpyxl.styles import Alignment, Font
+from openpyxl.worksheet.datavalidation import DataValidation
 from openpyxl.worksheet.worksheet import Worksheet
 from pydantic import ValidationError
 from sqlalchemy import select
@@ -19,7 +20,7 @@ from api.app.models.member import Member
 from api.app.models.vehicle_type import VehicleType
 from api.app.schemas.member import MemberCreate
 from api.app.services.audit import log_action
-from api.app.services.xlsx_style import finish
+from api.app.services.xlsx_style import FONT, finish, protect, save
 from api.database import get_db
 
 router = APIRouter(prefix="/members/excel", tags=["Members"])
@@ -91,7 +92,9 @@ def _bool(value: Any) -> bool:
     raise ValueError(f"Aktif '{value}' tidak valid (isi Ya/Tidak)")
 
 
-def _write_sheet(ws: Worksheet, rows: list[list[Any]], row_font: Font | None = None) -> None:
+def _write_sheet(
+    ws: Worksheet, rows: list[list[Any]], vehicle_types: list[str], row_font: Font | None = None
+) -> None:
     ws.append([h for h, _ in COLUMNS])
     for cell in ws[1]:
         cell.font = Font(bold=True)
@@ -114,13 +117,39 @@ def _write_sheet(ws: Worksheet, rows: list[list[Any]], row_font: Font | None = N
     # Same look as the reports; header stays on row 1 so the file re-imports as-is.
     finish(ws, header_rows=(1,), date_cols=(9, 10), text_cols=(1, 5),
            widths={i + 1: w for i, w in enumerate(WIDTHS)}, landscape=True)
+    _dropdowns(ws, vehicle_types)
+
+
+def _dropdowns(ws: Worksheet, vehicle_types: list[str]) -> None:
+    """Guide typing in the input sheet: Aktif Ya/Tidak, Jenis from the system's list
+    (warning only: codes are accepted too), real dates. Whole column, for new rows."""
+    def rule(cols: str, **kw: Any) -> None:
+        dv = DataValidation(allow_blank=True, showErrorMessage=True, **kw)
+        for c in cols.split():
+            dv.add(f"{c}2:{c}{MAX_ROWS + 1}")
+        ws.add_data_validation(dv)
+
+    rule("H", type="list", formula1='"Ya,Tidak"', errorTitle="Aktif",
+         error="Pilih Ya atau Tidak.")
+    rule("I J", type="date", operator="greaterThan", formula1="DATE(2000,1,1)",
+         errorTitle="Tanggal", error="Isi tanggal, contoh 31/12/2026.")
+    if vehicle_types:
+        lists = ws.parent.create_sheet("Daftar")
+        for name in vehicle_types:
+            lists.append([name])
+        lists.sheet_state = "hidden"
+        rule("D", type="list", formula1=f"=Daftar!$A$1:$A${len(vehicle_types)}",
+             errorStyle="warning", errorTitle="Jenis Kendaraan",
+             error="Jenis tidak ada di daftar sistem. Lanjutkan?")
+
+
+async def _vehicle_type_names(db: AsyncSession) -> list[str]:
+    return list((await db.execute(select(VehicleType.name).order_by(VehicleType.id))).scalars())
 
 
 def _xlsx(wb: Workbook, filename: str) -> Response:
-    buf = io.BytesIO()
-    wb.save(buf)
     return Response(
-        content=buf.getvalue(),
+        content=save(wb),
         media_type=XLSX,
         headers={"Content-Disposition": f'attachment; filename="{filename}"'},
     )
@@ -140,7 +169,7 @@ async def export_members(
     wb = Workbook()
     ws = wb.active
     ws.title = "Member"
-    _write_sheet(ws, [
+    _write_sheet(ws, vehicle_types=await _vehicle_type_names(db), rows=[
         [
             m.card_number, m.name, m.plate_number,
             m.vehicle_type.name if m.vehicle_type else None,
@@ -167,12 +196,11 @@ async def member_template(
         "081234567890", "budi@contoh.com", "Jl. Merdeka No. 1", "Ya",
         date(2026, 1, 1), date(2026, 12, 31), "Contoh - hapus baris ini",
     ]
-    _write_sheet(ws, [example], Font(italic=True, color="808080"))
+    _write_sheet(ws, [example], await _vehicle_type_names(db),
+                 Font(name=FONT, italic=True, color="808080"))
 
-    help_ws = wb.create_sheet("Petunjuk")
+    help_ws = wb.create_sheet("Petunjuk", 1)
     help_ws.append(["Kolom", "Keterangan"])
-    for cell in help_ws[1]:
-        cell.font = Font(bold=True)
     for row in [
         ("No. Kartu", "Wajib dan unik. Kartu yang sudah terdaftar akan diperbarui, "
                       "yang belum akan ditambahkan. Simpan sebagai teks agar angka 0 di depan "
@@ -190,8 +218,11 @@ async def member_template(
              "Baris kosong dilewati. Maksimal 5000 baris."),
     ]:
         help_ws.append(row)
-    help_ws.column_dimensions["A"].width = 30
-    help_ws.column_dimensions["B"].width = 100
+    finish(help_ws, header_rows=(1,), widths={1: 30, 2: 90}, landscape=True, table=False)
+    for row in help_ws.iter_rows(min_row=2):
+        for cell in row:
+            cell.alignment = Alignment(wrap_text=True, vertical="top")
+    protect(help_ws)
     return _xlsx(wb, "Template_Member.xlsx")
 
 

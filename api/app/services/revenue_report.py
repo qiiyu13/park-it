@@ -12,7 +12,7 @@ the per-gate/vehicle-type totals and the parking tax stay parking-only.
 """
 
 import calendar
-import io
+import math
 from datetime import date, timedelta
 
 from sqlalchemy import Date, Time, and_, case, cast, func, literal_column, select
@@ -220,7 +220,8 @@ async def yearly_report(db: AsyncSession, year: int) -> dict:
         _add(month["by_gate"].setdefault(str(gate_id), _bucket()), vt, count, int(amount))
     grand = _bucket()
     for month in months:
-        month["tax"] = round(month["total"] * tax_pct / 100)
+        # Half-up, same as Excel ROUND() in the exported Rekap sheet.
+        month["tax"] = math.floor(month["total"] * tax_pct / 100 + 0.5)
         for vt, n in month["counts"].items():
             _add(grand, int(vt), n, month["amounts"][vt])
     return {
@@ -248,116 +249,174 @@ def _sheet_title(name: str, used: set[str]) -> str:
 
 
 def daily_xlsx(report: dict, site_name: str) -> bytes:
-    """One sheet per exit booth: date x shift rows, units and Rp per vehicle type."""
+    """Ringkasan first (formulas pointing at each booth's totals), then one data sheet
+    per exit booth (date x shift rows, units and Rp per vehicle type) and Iuran Member."""
     from openpyxl import Workbook
+    from openpyxl.styles import Alignment
 
-    from api.app.services.xlsx_style import finish, title_block
+    from api.app.services.xlsx_style import (
+        COUNT,
+        MONEY,
+        col,
+        finish,
+        kpi_fill,
+        protect,
+        save,
+        sheet_ref,
+        subtotal,
+        title_block,
+    )
 
     wb = Workbook()
-    wb.remove(wb.active)
+    summary = wb.active
+    summary.title = "Ringkasan"
     types = report["vehicle_types"]
     n = len(types)
     period = f"{MONTHS_ID[report['month'] - 1]} {report['year']}"
-    used: set[str] = set()
+    used: set[str] = {"Ringkasan"}
+    gate_totals = []  # (gate name, sheet, total row)
+    rp0, sum_col, day_col = 4 + n, 4 + 2 * n, 5 + 2 * n
     for gate in report["gates"] or [{"name": "Tidak ada pos keluar", "days": [], **_bucket()}]:
         ws = wb.create_sheet(_sheet_title(gate["name"], used))
         start = title_block(ws, f"Laporan pendapatan {gate['name']}", site_name, f"Periode {period}")
         h1, h2 = start + 1, start + 2
-        ws.append(["Tanggal", "Shift", "Petugas", "Jumlah unit", *[None] * (n - 1),
-                   "Pendapatan (Rp)", *[None] * (n - 1), "Jumlah (Rp)", "Total harian (Rp)"])
-        ws.append([None, None, None, *[t["name"] for t in types], *[t["name"] for t in types], None, None])
-        # Group headers span their vehicle-type columns; single headers span both rows.
-        if n > 1:
-            ws.merge_cells(start_row=h1, start_column=4, end_row=h1, end_column=3 + n)
-            ws.merge_cells(start_row=h1, start_column=4 + n, end_row=h1, end_column=3 + 2 * n)
-        for col in (1, 2, 3, 4 + 2 * n, 5 + 2 * n):
-            ws.merge_cells(start_row=h1, start_column=col, end_row=h2, end_column=col)
+        # Group band (Center Across Selection, no merges) above unique table headers.
+        ws.append([None, None, None, "Jumlah unit", *[None] * (n - 1),
+                   "Pendapatan (Rp)", *[None] * (n - 1), None, None])
+        ws.append(["Tanggal", "Shift", "Petugas", *[f"{t['name']} (unit)" for t in types],
+                   *[f"{t['name']} (Rp)" for t in types], "Jumlah (Rp)", "Total harian (Rp)"])
         for day in gate["days"]:
+            first_shift = ws.max_row + 1
             for i, sh in enumerate(day["shifts"]):
+                r = ws.max_row + 1
                 last = i == len(day["shifts"]) - 1
                 ws.append([
-                    date.fromisoformat(day["date"]) if i == 0 else None,
+                    date.fromisoformat(day["date"]),  # every row, so filter/sort keep the date
                     sh["shift_name"],
                     ", ".join(sh["workers"]) or None,
                     *[sh["counts"].get(str(t["id"]), 0) for t in types],
                     *[sh["amounts"].get(str(t["id"]), 0) for t in types],
-                    sh["total"],
-                    day["total"] if last else None,
+                    f"=SUM({col(rp0)}{r}:{col(rp0 + n - 1)}{r})",
+                    f"=SUM({col(sum_col)}{first_shift}:{col(sum_col)}{r})" if last else None,
                 ])
-        ws.append([
-            "JUMLAH", None, None,
-            *[gate["counts"].get(str(t["id"]), 0) for t in types],
-            *[gate["amounts"].get(str(t["id"]), 0) for t in types],
-            gate["total"], gate["total"],
-        ])
+        first, last = h2 + 1, ws.max_row
+        ws.append(["JUMLAH", None, None, *[subtotal(c, first, last) for c in range(4, day_col + 1)]])
+        total_row = ws.max_row
         finish(
-            ws, header_rows=(h1, h2), total_rows=(ws.max_row,), date_cols=(1,),
-            count_cols=tuple(range(4, 4 + n)),
-            money_cols=tuple(range(4 + n, 6 + 2 * n)),
+            ws, header_rows=(h1, h2), total_rows=(total_row,), date_cols=(1,),
+            count_cols=tuple(range(4, rp0)), money_cols=tuple(range(rp0, day_col + 1)),
             widths={1: 12, 2: 12, 3: 22},
         )
+        for c in range(4, sum_col):
+            ws.cell(h1, c).alignment = Alignment(horizontal="centerContinuous", vertical="center")
+        gate_totals.append((gate["name"], ws, total_row))
+
     membership = report.get("membership")
+    member_total = None
     if membership:
         ws = wb.create_sheet(_sheet_title("Iuran Member", used))
         start = title_block(ws, "Iuran member", site_name, f"Periode {period}")
         ws.append(["Tanggal", "Jumlah pembayaran", "Iuran member (Rp)"])
         for day in membership["days"]:
             ws.append([date.fromisoformat(day["date"]), day["count"], day["total"]])
-        ws.append(["JUMLAH", membership["count"], membership["total"]])
+        first, last = start + 2, ws.max_row
+        ws.append(["JUMLAH", subtotal(2, first, last), subtotal(3, first, last)])
         finish(ws, header_rows=(start + 1,), total_rows=(ws.max_row,), date_cols=(1,),
                count_cols=(2,), money_cols=(3,), widths={1: 14, 2: 14, 3: 20}, landscape=False)
-    out = io.BytesIO()
-    wb.save(out)
-    return out.getvalue()
+        member_total = sheet_ref(ws, f"C{ws.max_row}")
+
+    # Ringkasan: one row per booth, every number a link to that booth's JUMLAH row.
+    ws = summary
+    start = title_block(ws, "Ringkasan pendapatan parkir", site_name, f"Periode {period}", kpis=True)
+    ws.append(["Pos keluar", *[f"{t['name']} (unit)" for t in types], "Kendaraan (unit)",
+               "Pendapatan (Rp)"])
+    for name, sheet, row in gate_totals:
+        r = ws.max_row + 1
+        ws.append([name, *[f"={sheet_ref(sheet, f'{col(c)}{row}')}" for c in range(4, rp0)],
+                   f"=SUM(B{r}:{col(1 + n)}{r})" if n else 0,
+                   f"={sheet_ref(sheet, f'{col(sum_col)}{row}')}"])
+    first, last = start + 2, ws.max_row
+    ws.append(["JUMLAH", *[subtotal(c, first, last) for c in range(2, n + 4)]])
+    total = ws.max_row
+    finish(ws, header_rows=(start + 1,), total_rows=(total,), count_cols=tuple(range(2, n + 3)),
+           money_cols=(n + 3,), widths={1: 24}, landscape=False)
+    parking, units = f"={col(n + 3)}{total}", f"={col(n + 2)}{total}"
+    kpis = [("Kendaraan keluar (unit)", units, COUNT), ("Pendapatan parkir (Rp)", parking, MONEY)]
+    if member_total:
+        kpis += [("Iuran member (Rp)", f"={member_total}", MONEY),
+                 ("Total diterima (Rp)", f"{parking}+{member_total}", MONEY)]
+    kpi_fill(ws, kpis, ncols=max(n + 3, len(kpis)))
+    protect(ws)
+    return save(wb)
 
 
 def yearly_xlsx(report: dict, site_name: str) -> bytes:
-    """Rekap: months x exit booths + total + tax; Kunjungan: units per month and type."""
+    """Rekap (summary, first): KPIs, months x exit booths, total, tax from the Pajak % input
+    cell; Kunjungan (data): units per booth/type per month."""
     from openpyxl import Workbook
 
-    from api.app.services.xlsx_style import finish, title_block
+    from api.app.services.xlsx_style import (
+        COUNT,
+        MONEY,
+        col,
+        finish,
+        kpi_fill,
+        protect,
+        save,
+        sheet_ref,
+        subtotal,
+        title_block,
+    )
 
     wb = Workbook()
     ws = wb.active
     ws.title = "Rekap"
     gates = report["gates"]
-    tax = report["tax_percent"]
-    start = title_block(ws, "Pendapatan parkir dan pajak", site_name, f"Tahun {report['year']}")
-    ws.append(["Bulan", *[f"{g['name']} (Rp)" for g in gates], "Total pendapatan parkir (Rp)",
-               f"Pajak {tax:g}% (Rp)", "Setelah pajak (Rp)"])
+    g = len(gates)
+    total_c, tax_c, net_c = g + 2, g + 3, g + 4
+    start = title_block(ws, "Pendapatan parkir dan pajak", site_name, f"Tahun {report['year']}",
+                        kpis=True)
+    ws.append(["Bulan", *[f"{x['name']} (Rp)" for x in gates], "Total pendapatan parkir (Rp)",
+               "Pajak (Rp)", "Setelah pajak (Rp)"])
+    tax_cell = "$A$6"  # the Pajak % KPI: the one input on this sheet
     for m in report["months"]:
+        r = ws.max_row + 1
         ws.append([
             MONTHS_ID[m["month"] - 1],
-            *[m["by_gate"].get(str(g["id"]), {}).get("total", 0) for g in gates],
-            m["total"], m["tax"], m["total"] - m["tax"],
+            *[m["by_gate"].get(str(x["id"]), {}).get("total", 0) for x in gates],
+            f"=SUM(B{r}:{col(g + 1)}{r})" if g else 0,
+            f"=ROUND({col(total_c)}{r}*{tax_cell},0)",
+            f"={col(total_c)}{r}-{col(tax_c)}{r}",
         ])
-    ws.append([
-        "JUMLAH",
-        *[sum(m["by_gate"].get(str(g["id"]), {}).get("total", 0) for m in report["months"])
-          for g in gates],
-        report["total"], report["tax"], report["total"] - report["tax"],
-    ])
-    ncols = len(gates) + 4
-    finish(ws, header_rows=(start + 1,), total_rows=(ws.max_row,),
-           money_cols=tuple(range(2, ncols + 1)), widths={1: 14})
+    first, last = start + 2, ws.max_row
+    ws.append(["JUMLAH", *[subtotal(c, first, last) for c in range(2, net_c + 1)]])
+    total = ws.max_row
+    finish(ws, header_rows=(start + 1,), total_rows=(total,),
+           money_cols=tuple(range(2, net_c + 1)), widths={1: 14})
 
-    # Visits per booth and vehicle type, month by month (the "analisis" sheet).
+    # Kunjungan: visits per booth and vehicle type, month by month (the data sheet).
     vs = wb.create_sheet("Kunjungan")
     types = report["vehicle_types"]
-    start = title_block(vs, "Kunjungan kendaraan (unit)", site_name, f"Tahun {report['year']}")
+    vstart = title_block(vs, "Kunjungan kendaraan (unit)", site_name, f"Tahun {report['year']}")
     vs.append(["Pos keluar", "Jenis", *[MONTHS_ID[i][:3] for i in range(12)], "Jumlah"])
-    for g in gates:
+    for x in gates:
         for t in types:
-            counts = [m["by_gate"].get(str(g["id"]), {}).get("counts", {}).get(str(t["id"]), 0)
+            r = vs.max_row + 1
+            counts = [m["by_gate"].get(str(x["id"]), {}).get("counts", {}).get(str(t["id"]), 0)
                       for m in report["months"]]
-            vs.append([g["name"], t["name"], *counts, sum(counts)])
-    first = start + 2
-    if vs.max_row >= first:
-        vs.append(["JUMLAH", None, *[
-            sum(vs.cell(r, c).value or 0 for r in range(first, vs.max_row + 1)) for c in range(3, 16)
-        ]])
-    finish(vs, header_rows=(start + 1,), total_rows=(vs.max_row,) if vs.max_row >= first else (),
+            vs.append([x["name"], t["name"], *counts, f"=SUM(C{r}:N{r})"])
+    vfirst, vlast = vstart + 2, vs.max_row
+    vs.append(["JUMLAH", None, *[subtotal(c, vfirst, vlast) for c in range(3, 16)]])
+    finish(vs, header_rows=(vstart + 1,), total_rows=(vs.max_row,),
            count_cols=tuple(range(3, 16)), widths={1: 20, 2: 12}, landscape=True)
-    out = io.BytesIO()
-    wb.save(out)
-    return out.getvalue()
+
+    pct = report["tax_percent"]
+    kpi_fill(ws, [
+        ("Pajak (%)", pct / 100, "0%" if float(pct).is_integer() else "0.00%"),
+        ("Pendapatan parkir (Rp)", f"={col(total_c)}{total}", MONEY),
+        ("Pajak (Rp)", f"={col(tax_c)}{total}", MONEY),
+        ("Setelah pajak (Rp)", f"={col(net_c)}{total}", MONEY),
+        ("Kunjungan (unit)", f"={sheet_ref(vs, f'O{vs.max_row}')}", COUNT),
+    ], ncols=max(net_c, 5))
+    protect(ws, unlocked=("A6",))
+    return save(wb)

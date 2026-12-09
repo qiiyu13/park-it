@@ -144,6 +144,6 @@ async def test_template_downloads(client, motor):
     resp = await client.get("/api/members/excel/template")
     assert resp.status_code == 200
     wb = load_workbook(io.BytesIO(resp.content))
-    assert wb.sheetnames == ["Member", "Petunjuk"]
+    assert wb.sheetnames == ["Member", "Petunjuk", "Daftar"]  # Daftar: hidden dropdown list
     assert wb["Member"]["D2"].value == "Motor"
     assert wb["Member"].column_dimensions["A"].number_format == "@"
