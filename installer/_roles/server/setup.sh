@@ -551,7 +551,7 @@ server {
 
     # Frontend (Nuxt SSR / static)
     location / {
-        proxy_pass http://localhost:3000;
+        proxy_pass http://127.0.0.1:3000;
         proxy_http_version 1.1;
         proxy_set_header Upgrade $http_upgrade;
         proxy_set_header Connection 'upgrade';
@@ -561,7 +561,7 @@ server {
 
     # API
     location /api/ {
-        proxy_pass http://localhost:8000;
+        proxy_pass http://127.0.0.1:8000;
         proxy_http_version 1.1;
         proxy_set_header Host $host;
         proxy_set_header X-Real-IP $remote_addr;
@@ -571,7 +571,7 @@ server {
 
     # WebSocket
     location /ws {
-        proxy_pass http://localhost:8000;
+        proxy_pass http://127.0.0.1:8000;
         proxy_http_version 1.1;
         proxy_set_header Upgrade $http_upgrade;
         proxy_set_header Connection "upgrade";
@@ -579,7 +579,7 @@ server {
 
     # Metrics (internal only)
     location /metrics {
-        proxy_pass http://localhost:8000;
+        proxy_pass http://127.0.0.1:8000;
         allow 127.0.0.1;
         allow 192.168.0.0/16;
         allow 10.0.0.0/8;
