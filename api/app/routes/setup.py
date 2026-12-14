@@ -742,8 +742,8 @@ async def write_udev(
 ) -> WriteUdevResponse:
     """Write a single udev symlink rule, atomically, via the detection script."""
     cmd = [
+        # No "bash" wrapper: sudoers allows the script path itself, not bash.
         *_sudo_prefix(),
-        "bash",
         _script_path("detect-serial-devices.sh"),
         "--write-udev",
         body.role,
@@ -825,8 +825,8 @@ async def finalize(
         include_local = bool(session.data.get("topology", {}).get("include_local_serial"))
 
     cmd = [
+        # No "bash" wrapper: sudoers allows the script path itself, not bash.
         *_sudo_prefix(),
-        "bash",
         _script_path("enable-gate-daemons.sh"),
         "--run",
         "--json",
