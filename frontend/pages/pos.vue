@@ -241,7 +241,7 @@ const { $ws } = useNuxtApp()
 const config = useRuntimeConfig()
 const { fetchApi } = useApi()
 const sound = useSound()
-const { hardwareStatus, updateFromGate, updateWebSocketStatus, updateBoothHardware, resetBoothHardware, startPolling, stopPolling } = useHardwareStatus()
+const { hardwareStatus, updateFromGate, updateWebSocketStatus, updateBoothHardware, resetBoothHardware, refreshPrinterStatus, startPolling, stopPolling } = useHardwareStatus()
 
 // Entry gates whose daemon or controller stayed down for 2 polls in a row
 // (~1 min), so a PCLess lockout reaches the operator instead of only the logs.
@@ -1215,6 +1215,7 @@ function handleBoothMessage(data) {
 }
 
 function onGateChange(gateId) {
+  refreshPrinterStatus()
   if (unsubscribeWs) {
     unsubscribeWs()
     unsubscribeWs = null
@@ -1341,6 +1342,10 @@ const toast = {
 // Lifecycle
 onMounted(async () => {
   await websiteStore.loadAll()
+  startPolling(60000, () => ({
+    printerId: selectedGate.value?.hardware_config?.printer_id,
+    gateCode: selectedGate.value?.code,
+  }))
   await posSession.loadShiftSummary()
 
   // Auto-detect booth by IP

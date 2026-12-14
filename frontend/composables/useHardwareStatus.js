@@ -19,6 +19,8 @@ export function useHardwareStatus() {
   })
 
   let pollInterval = null
+  // Which printer this POS shows: its exit lane's printer (set by startPolling).
+  let printerTarget = () => ({})
 
   function getStatusColor(status) {
     switch (status) {
@@ -115,23 +117,25 @@ export function useHardwareStatus() {
   async function refreshPrinterStatus() {
     try {
       const data = await fetchApi('/api/printers/status/summary')
-      if (data && Array.isArray(data)) {
-        // Find receipt printers (for booth)
-        const receiptPrinters = data.filter(p => p.gate_type === 'OUT' || p.mode === 'SERIAL')
-        if (receiptPrinters.length > 0) {
-          const printer = receiptPrinters[0]
-          const capacity = printer.paper_capacity || 300
-          const remaining = printer.paper_remaining || 0
-          const percent = Math.round((remaining / capacity) * 100)
+      const list = data?.printers || []
+      const { printerId, gateCode } = printerTarget() || {}
+      // The lane's own printer: the gate's printer_id, else a printer bound to the gate.
+      const printer = list.find(p => printerId && p.printer_id === Number(printerId))
+        || list.find(p => gateCode && p.gate_id === gateCode)
+      if (!printer) {
+        hardwareStatus.value.printer.status = 'unknown'
+      } else {
+        const capacity = printer.paper_capacity || 300
+        const remaining = printer.paper_remaining || 0
+        const percent = Math.round((remaining / capacity) * 100)
 
-          hardwareStatus.value.printer.paperPercent = percent
-          if (percent > 50) {
-            hardwareStatus.value.printer.status = 'online'
-          } else if (percent > 10) {
-            hardwareStatus.value.printer.status = 'stale'
-          } else {
-            hardwareStatus.value.printer.status = 'offline'
-          }
+        hardwareStatus.value.printer.paperPercent = percent
+        if (percent > 50) {
+          hardwareStatus.value.printer.status = 'online'
+        } else if (percent > 10) {
+          hardwareStatus.value.printer.status = 'stale'
+        } else {
+          hardwareStatus.value.printer.status = 'offline'
         }
       }
     } catch (err) {
@@ -139,7 +143,9 @@ export function useHardwareStatus() {
     }
   }
 
-  function startPolling(intervalMs = 60000) {
+  function startPolling(intervalMs = 60000, getTarget = null) {
+    if (getTarget) printerTarget = getTarget
+    stopPolling()
     refreshPrinterStatus()
     pollInterval = setInterval(refreshPrinterStatus, intervalMs)
   }
