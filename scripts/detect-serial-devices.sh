@@ -120,9 +120,15 @@ if $WRITE_UDEV_MODE; then
     fi
 
     info_raw=$(udevadm info --query=all --name="$WRITE_UDEV_PORT" 2>/dev/null || true)
-    vid=$(echo "$info_raw" | grep "ID_VENDOR_ID=" | cut -d= -f2 | tr -d '[:space:]' | tr '[:upper:]' '[:lower:]')
-    pid=$(echo "$info_raw" | grep "ID_MODEL_ID="  | cut -d= -f2 | tr -d '[:space:]' | tr '[:upper:]' '[:lower:]')
-    serial=$(echo "$info_raw" | grep "ID_SERIAL_SHORT=" | cut -d= -f2 | tr -d '[:space:]')
+    # `|| true`: under pipefail a missing property (CH340s have no ID_SERIAL_SHORT)
+    # would end the script silently before any rule is written.
+    vid=$(echo "$info_raw" | grep "ID_VENDOR_ID=" | cut -d= -f2 | tr -d '[:space:]' | tr '[:upper:]' '[:lower:]' || true)
+    pid=$(echo "$info_raw" | grep "ID_MODEL_ID="  | cut -d= -f2 | tr -d '[:space:]' | tr '[:upper:]' '[:lower:]' || true)
+    serial=$(echo "$info_raw" | grep "ID_SERIAL_SHORT=" | cut -d= -f2 | tr -d '[:space:]' || true)
+    if [[ -z "$vid" || -z "$pid" ]]; then
+        printf '{"ok":false,"error":"no USB vendor/product id for %s"}\n' "$WRITE_UDEV_PORT"
+        exit 2
+    fi
 
     symlink="parking-${WRITE_UDEV_ROLE}"
 
@@ -193,15 +199,15 @@ declare -A DEV_SUGGESTION
 for dev in "${DEVICES[@]}"; do
     info_raw=$(udevadm info --query=all --name="$dev" 2>/dev/null || true)
 
-    vid=$(echo "$info_raw"   | grep "ID_VENDOR_ID="    | cut -d= -f2 | tr -d '[:space:]' | tr '[:upper:]' '[:lower:]')
-    pid=$(echo "$info_raw"   | grep "ID_MODEL_ID="     | cut -d= -f2 | tr -d '[:space:]' | tr '[:upper:]' '[:lower:]')
-    serial=$(echo "$info_raw" | grep "ID_SERIAL_SHORT=" | cut -d= -f2 | tr -d '[:space:]')
-    mfr=$(echo "$info_raw"   | grep "ID_VENDOR_FROM_DATABASE=" | cut -d= -f2)
-    model=$(echo "$info_raw" | grep "ID_MODEL_FROM_DATABASE="  | cut -d= -f2)
-    devpath=$(echo "$info_raw" | grep "^P:" | cut -d' ' -f2)
+    vid=$(echo "$info_raw"   | grep "ID_VENDOR_ID="    | cut -d= -f2 | tr -d '[:space:]' | tr '[:upper:]' '[:lower:]' || true)
+    pid=$(echo "$info_raw"   | grep "ID_MODEL_ID="     | cut -d= -f2 | tr -d '[:space:]' | tr '[:upper:]' '[:lower:]' || true)
+    serial=$(echo "$info_raw" | grep "ID_SERIAL_SHORT=" | cut -d= -f2 | tr -d '[:space:]' || true)
+    mfr=$(echo "$info_raw"   | grep "ID_VENDOR_FROM_DATABASE=" | cut -d= -f2 || true)
+    model=$(echo "$info_raw" | grep "ID_MODEL_FROM_DATABASE="  | cut -d= -f2 || true)
+    devpath=$(echo "$info_raw" | grep "^P:" | cut -d' ' -f2 || true)
 
-    [[ -z "$mfr" ]]   && mfr=$(echo "$info_raw" | grep "ID_VENDOR="  | head -1 | cut -d= -f2)
-    [[ -z "$model" ]] && model=$(echo "$info_raw" | grep "ID_MODEL="  | head -1 | cut -d= -f2)
+    [[ -z "$mfr" ]]   && mfr=$(echo "$info_raw" | grep "ID_VENDOR="  | head -1 | cut -d= -f2 || true)
+    [[ -z "$model" ]] && model=$(echo "$info_raw" | grep "ID_MODEL="  | head -1 | cut -d= -f2 || true)
 
     DEV_VID[$dev]="$vid"
     DEV_PID[$dev]="$pid"
