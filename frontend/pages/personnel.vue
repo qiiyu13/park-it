@@ -239,9 +239,9 @@ async function saveUser() {
 function deleteUser(user) {
   askConfirm('Hapus Pengguna', `Hapus pengguna ${user.username}?`, async () => {
     try {
-      await fetchApi(`/api/users/${user.id}`, { method: 'DELETE' })
+      const res = await fetchApi(`/api/users/${user.id}`, { method: 'DELETE' })
       await loadUsers()
-      toast.success(`Pengguna ${user.username} dihapus`)
+      toast.success(res?.message || `Pengguna ${user.username} dihapus`)
     } catch (err) {
       toast.error(err.message || 'Gagal menghapus pengguna')
       throw err

@@ -107,5 +107,10 @@ async def delete_existing_user(
     user = await get_user_by_id(db, user_id)
     if user is None:
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="User not found")
-    await delete_user(db, user)
-    return SuccessResponse(message="User deleted")
+    name = user.username
+    if await delete_user(db, user):
+        return SuccessResponse(message=f"Pengguna {name} dihapus")
+    return SuccessResponse(
+        message=f"Pengguna {name} punya riwayat transaksi, jadi dinonaktifkan "
+        "(tidak bisa login lagi). Riwayatnya tetap tersimpan."
+    )

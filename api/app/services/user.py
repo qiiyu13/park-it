@@ -1,6 +1,7 @@
 """User service."""
 
 from sqlalchemy import select
+from sqlalchemy.exc import IntegrityError
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from api.app.models.user import User
@@ -70,8 +71,22 @@ async def update_user(db: AsyncSession, user: User, data: UserUpdate) -> User:
     return user
 
 
-async def delete_user(db: AsyncSession, user: User) -> None:
-    """Delete a user."""
-    await db.delete(user)
-    await db.commit()
-    logger.info("user_deleted", user_id=user.id)
+async def delete_user(db: AsyncSession, user: User) -> bool:
+    """Delete a user; one with history (transactions, shifts, audit) is deactivated instead.
+
+    Returns True when the row was deleted, False when it was only deactivated:
+    their name must stay on past transactions and reports.
+    """
+    user_id = user.id
+    try:
+        await db.delete(user)
+        await db.commit()
+    except IntegrityError:
+        await db.rollback()
+        user = await db.get(User, user_id)
+        user.is_active = False
+        await db.commit()
+        logger.info("user_deactivated_has_history", user_id=user_id)
+        return False
+    logger.info("user_deleted", user_id=user_id)
+    return True
