@@ -11,6 +11,7 @@ from __future__ import annotations
 
 import asyncio
 import contextlib
+import errno
 import re
 import time
 import uuid
@@ -50,6 +51,29 @@ logger = get_logger(__name__)
 # setting only if some firmware turns out to be slower.
 CONTROLLER_SILENCE_S = 30.0
 
+# Why a controller link is down, in terms a site technician can act on. Shown on
+# the Monitor Gerbang card and logged with every failure.
+#   offline   nothing answers at that IP (no ping): power, cable, switch port, wrong IP
+#   no_answer no reply within the connect timeout: just went off, or a flaky link
+#   refused   the device answers (ping works) but refuses TCP: its single client slot
+#             is held by another program (old server, second system) or its TCP hung
+#   hung      connected, but the controller stopped sending data; reconnecting
+#   error     anything else (see the logged error text)
+_REACHABLE = {"offline": False, "no_answer": False, "refused": True, "hung": True}
+
+
+def link_problem(err: BaseException) -> str:
+    """Classify a controller connect failure (see the table above)."""
+    if isinstance(err, ConnectionRefusedError):
+        return "refused"
+    if isinstance(err, TimeoutError):
+        return "no_answer"
+    if isinstance(err, OSError) and err.errno in (
+        errno.EHOSTUNREACH, errno.ENETUNREACH, errno.EHOSTDOWN,
+    ):
+        return "offline"
+    return "error"
+
 # WAITING_INPUT with IN1 released this long = the vehicle left (momentary
 # sensors never trigger the >2s "backed up" path). ponytail: fixed constant.
 WAITING_INPUT_IDLE_S = 20.0
@@ -86,6 +110,7 @@ class GateInDaemon(BaseDaemon):
         self.has_ticket_printer = self.hw.get("ticket_printer", {}).get("enabled", False)
 
         self.controller: CompassTransport | SerialTransport | None = None
+        self.controller_problem: str | None = None  # link_problem() of the last failure
         self._controller_lock = asyncio.Lock()
         self._poll_task: asyncio.Task | None = None
         self._validating_task: asyncio.Task | None = None
@@ -175,6 +200,12 @@ class GateInDaemon(BaseDaemon):
             return time.monotonic() - self._last_rx <= CONTROLLER_SILENCE_S
         return True
 
+    def _controller_problem(self) -> str | None:
+        """Why the controller link is down (heartbeat); None while healthy."""
+        if self._controller_ok():
+            return None
+        return self.controller_problem or "no_answer"
+
     # ------------------------------------------------------------------
     # Controller connection
     # ------------------------------------------------------------------
@@ -203,7 +234,12 @@ class GateInDaemon(BaseDaemon):
             # Thread: a 5s connect timeout must not freeze the event loop.
             await asyncio.to_thread(link.connect, timeout=5.0)
         except Exception as e:
-            logger.error("controller_connect_failed", gate_id=self.gate_id, error=str(e))
+            self.controller_problem = link_problem(e)
+            logger.error(
+                "controller_connect_failed", gate_id=self.gate_id, error=str(e),
+                reason=self.controller_problem,
+                reachable=_REACHABLE.get(self.controller_problem), **where,
+            )
             link.abort()
             return
         if signature != self._connection_signature():
@@ -213,6 +249,7 @@ class GateInDaemon(BaseDaemon):
         # Publish only a connected link: a disconnect (config edit) racing the
         # threaded connect must never be left holding a half-built transport.
         self.controller = link
+        self.controller_problem = None
         self._last_rx = time.monotonic()
         self._seed_in1_from_stat = True
         logger.info("controller_connected", gate_id=self.gate_id, **where)
@@ -385,6 +422,7 @@ class GateInDaemon(BaseDaemon):
                         # the controller hung behind a live TCP socket. RST it and
                         # let the branch below reconnect.
                         controller.last_error = f"no data for {CONTROLLER_SILENCE_S:.0f}s"
+                        self.controller_problem = "hung"
                         logger.warning(
                             "controller_silent_reconnecting",
                             gate_id=self.gate_id,

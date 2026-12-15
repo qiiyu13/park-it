@@ -38,8 +38,11 @@
         <dl class="mt-3 grid grid-cols-2 gap-x-4 gap-y-1 text-xs">
           <template v-if="g.direction === 'IN'">
             <dt class="text-muted-foreground">Controller</dt>
-            <dd class="text-right font-medium text-foreground">
-              {{ g.online ? (g.controller_ok ? 'OK' : 'Tidak merespon') : '—' }}
+            <dd class="text-right font-medium text-foreground" :title="controllerHint(g)">
+              {{ controllerLabel(g) }}
+            </dd>
+            <dd v-if="controllerHint(g)" class="col-span-2 text-right text-[11px] text-muted-foreground">
+              {{ controllerHint(g) }}
             </dd>
             <dt class="text-muted-foreground">Masuk hari ini</dt>
           </template>
@@ -116,6 +119,24 @@ function tone(g) {
   const faulty = g.direction === 'IN' ? !g.controller_ok : g.relay_present === false
   if (faulty) return { label: 'Bermasalah', border: 'border-warning/50', pill: 'bg-warning/15 text-warning' }
   return { label: 'Online', border: 'border-success/40', pill: 'bg-success/10 text-success' }
+}
+
+// Why the PC Less link is down (daemon link_problem): what the technician should check.
+const PROBLEM = {
+  offline: ['Mati / kabel lepas', 'Tidak ada jawaban sama sekali (ping gagal): cek listrik, kabel LAN, port switch, IP.'],
+  no_answer: ['Tidak menjawab', 'Tidak ada balasan: baru mati, atau koneksi LAN putus-sambung.'],
+  refused: ['Sibuk / menolak', 'PC Less hidup (ping jalan) tapi menolak koneksi: dipakai program lain atau perlu restart.'],
+  hung: ['Macet, sambung ulang', 'Terhubung tapi tidak mengirim data; sistem sedang menyambung ulang.'],
+  error: ['Gagal terhubung', 'Lihat log gate untuk detail.'],
+}
+function controllerLabel(g) {
+  if (!g.online) return '—'
+  if (g.controller_ok) return 'OK'
+  return (PROBLEM[g.controller_problem] || PROBLEM.error)[0]
+}
+function controllerHint(g) {
+  if (!g.online || g.controller_ok) return ''
+  return (PROBLEM[g.controller_problem] || PROBLEM.error)[1]
 }
 
 // Booth-reported devices mean nothing while the booth itself is offline.

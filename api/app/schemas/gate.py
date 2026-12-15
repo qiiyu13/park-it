@@ -105,4 +105,6 @@ class GateResponse(GateBase):
     id: int
     is_online: bool
     controller_ok: bool | None = None
+    # offline | no_answer | refused | hung | error (daemons/gate_in.py link_problem)
+    controller_problem: str | None = None
     last_heartbeat: str | None = None

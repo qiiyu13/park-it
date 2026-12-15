@@ -71,10 +71,12 @@ async def _gate_responses(gates: list[Gate], db: AsyncSession) -> list[GateRespo
                 # Hardware link (controller); heartbeat itself only proves the
                 # daemon is alive.
                 gate.controller_ok = bool(payload.get("controller_ok", True))
+                gate.controller_problem = payload.get("controller_problem")
             else:
                 gate.is_online = False
                 gate.controller_ok = False
                 gate.last_heartbeat = None
+                gate.controller_problem = None
                 # Exit lanes have no daemon — their relay is driven by the booth
                 # bridge on the cashier PC. Treat a fresh booth heartbeat (with
                 # the relay actually open/connected) as this lane being online.
@@ -699,6 +701,7 @@ async def gates_heartbeat_status(
                 "online": True,
                 "state": payload.get("state"),
                 "controller_ok": payload.get("controller_ok"),
+                "controller_problem": payload.get("controller_problem"),
                 "last_seen": payload.get("ts"),
             })
         else:

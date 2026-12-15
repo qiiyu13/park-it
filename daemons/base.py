@@ -307,6 +307,10 @@ class BaseDaemon(ABC):
         """
         return True
 
+    def _controller_problem(self) -> str | None:
+        """Why the hardware link is down, for the heartbeat (None = healthy/unknown)."""
+        return None
+
     def _spawn_tracked(self, coro: Any, name: str) -> asyncio.Task:
         """Create a background task that is tracked and exception-logged.
 
@@ -614,6 +618,7 @@ class BaseDaemon(ABC):
                         "gate_id": self.gate_id,
                         "state": self.state,
                         "controller_ok": controller_ok,
+                        "controller_problem": self._controller_problem(),
                         "ts": datetime.now(UTC).isoformat(),
                     })
                     await self._redis.set(

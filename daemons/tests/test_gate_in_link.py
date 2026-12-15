@@ -130,3 +130,44 @@ async def test_sigterm_while_waiting_for_redis_still_resets_link(monkeypatch):
     await asyncio.wait_for(task, timeout=2)
 
     link.abort.assert_called_once()
+
+
+def test_link_problem_classifies_real_socket_failures():
+    """The reason shown on the Monitor Gerbang card comes from real OS errors."""
+    import errno
+    import socket
+
+    from daemons.gate_in import link_problem
+
+    # A listening port that was closed again: the host answers with RST.
+    s = socket.socket()
+    s.bind(("127.0.0.1", 0))
+    port = s.getsockname()[1]
+    s.close()
+    c = socket.socket()
+    try:
+        c.connect(("127.0.0.1", port))
+    except OSError as e:
+        assert link_problem(e) == "refused"
+    finally:
+        c.close()
+
+    assert link_problem(TimeoutError("timed out")) == "no_answer"
+    assert link_problem(OSError(errno.EHOSTUNREACH, "No route to host")) == "offline"
+    assert link_problem(ValueError("boom")) == "error"
+
+
+async def test_connect_failure_reason_reaches_heartbeat(monkeypatch):
+    import errno
+
+    from protocols.compass import protocol
+
+    daemon = _daemon()
+
+    def unreachable(self, timeout=5.0):
+        raise OSError(errno.EHOSTUNREACH, "No route to host")
+
+    monkeypatch.setattr(protocol.CompassTransport, "connect", unreachable)
+    await daemon._connect_controller()
+    assert daemon.controller is None
+    assert daemon._controller_problem() == "offline"
