@@ -27,9 +27,12 @@ member `Budi Santoso` card `W12345678`; gates `GIN01` (IN) and `GOUT01` (OUT)), 
 `nuxt dev`. **Ready** = it prints `READY web=http://localhost:13000 api=http://localhost:18000 …`
 (API detailed health OK for DB+Redis and `/login` renders; first nuxt compile ~20-60 s).
 
-Ports (override with `VERIFY_PG_PORT`, `VERIFY_REDIS_PORT`, `VERIFY_API_PORT`,
-`VERIFY_WEB_PORT`): 55432 / 56379 / 18000 / 13000 — away from the dev stack's
-5432/6379/8000/3000. Logs: `$STATE/logs/{pg,redis,alembic,seed,api,web}.log`.
+Ports: defaults 55432 / 56379 / 18000 / 13000 (away from the dev stack's
+5432/6379/8000/3000). A taken default moves up to the next free port; the chosen ports
+are written to `$STATE/ports` and every helper (doctor, sql, down, `lib.mjs`) reads them,
+so never pass ports by hand to a running instance. `VERIFY_PG_PORT` / `VERIFY_REDIS_PORT` /
+`VERIFY_API_PORT` / `VERIFY_WEB_PORT` pin a port (up.sh fails if it is taken).
+Logs: `$STATE/logs/{pg,redis,alembic,seed,api,web}.log`.
 
 Isolation: Postgres/Redis/API/web are private to this instance. **Only one `nuxt dev` per
 checkout** (it owns `frontend/.nuxt`): `up.sh` refuses to start if the user's own dev server
@@ -103,8 +106,8 @@ Proof standards:
 .claude/skills/verify-parking/bin/down.sh
 ```
 
-Stops only what `up.sh` started (recorded pids and their children, this Redis port, this
-Postgres data dir) and deletes `$STATE`. Never kills by process name. `$EVIDENCE` is kept.
+Stops only what `up.sh` started (recorded pids and their children, Redis by its pid file,
+this Postgres data dir) and deletes `$STATE`. Never kills by process name. `$EVIDENCE` is kept.
 Run it after every failed attempt too, so ports are free for the next `up.sh`.
 
 ## Helpers

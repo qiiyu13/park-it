@@ -9,12 +9,23 @@ if [[ -f "$STATE/instance" ]]; then
     echo "An instance already exists at $STATE. Run bin/doctor.sh, or bin/down.sh first." >&2
     exit 1
 fi
-for p in "$PG_PORT" "$REDIS_PORT" "$API_PORT" "$WEB_PORT"; do
-    if port_busy "$p"; then
-        echo "Port $p is in use by something this skill did not start. Set VERIFY_*_PORT to free ports." >&2
-        exit 1
-    fi
-done
+# Default ports that are taken move up to the next free one; a pinned
+# (VERIFY_*_PORT) port that is taken is an error, never silently changed.
+pick() {  # pick VAR PINNED
+    local var=$1 pinned=$2 port=${!1}
+    while port_busy "$port"; do
+        if [[ -n "$pinned" ]]; then
+            echo "$var $port is in use by something this skill did not start." >&2; exit 1
+        fi
+        port=$((port + 1))
+    done
+    printf -v "$var" '%s' "$port"
+}
+pick PG_PORT "${VERIFY_PG_PORT:-}"
+pick REDIS_PORT "${VERIFY_REDIS_PORT:-}"
+pick API_PORT "${VERIFY_API_PORT:-}"
+pick WEB_PORT "${VERIFY_WEB_PORT:-}"
+apply_ports
 # nuxt dev writes frontend/.nuxt; a second dev server in this checkout would fight over it.
 if pgrep -f "$REPO/frontend/node_modules/.bin/nuxt dev" >/dev/null || pgrep -fa "nuxt dev" | grep -q "$REPO/frontend"; then
     echo "A nuxt dev server from this checkout is already running (the user's?). Not starting a second one." >&2
@@ -23,6 +34,8 @@ fi
 
 mkdir -p "$STATE/sock" "$STATE/logs" "$EVIDENCE"
 echo "$REPO" > "$STATE/instance"
+printf 'PG_PORT=%s\nREDIS_PORT=%s\nAPI_PORT=%s\nWEB_PORT=%s\n' \
+    "$PG_PORT" "$REDIS_PORT" "$API_PORT" "$WEB_PORT" > "$STATE/ports"
 
 echo "[1/6] Postgres on :$PG_PORT"
 initdb -D "$STATE/pg" -U parking --auth=trust >/dev/null

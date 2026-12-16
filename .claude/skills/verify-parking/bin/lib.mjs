@@ -1,6 +1,6 @@
 // Playwright helpers for driving the verify-parking instance like a user.
 // Import from a drive script:  import { open, login, shot, EVIDENCE } from './lib.mjs'
-import { mkdirSync } from 'node:fs'
+import { mkdirSync, readFileSync } from 'node:fs'
 import { dirname, resolve } from 'node:path'
 import { fileURLToPath } from 'node:url'
 
@@ -9,8 +9,17 @@ const REPO = resolve(here, '../../../..')
 const { chromium } = await import(`${REPO}/frontend/node_modules/playwright/index.mjs`)
 
 const today = new Date().toISOString().slice(0, 10)
-export const WEB = `http://localhost:${process.env.VERIFY_WEB_PORT || 13000}`
-export const API = `http://localhost:${process.env.VERIFY_API_PORT || 18000}`
+// Ports of the running instance, as bin/up.sh recorded them ($STATE/ports).
+const STATE = process.env.VERIFY_PARKING_STATE || `/tmp/verify-parking-${process.getuid()}`
+const ports = {}
+try {
+  for (const line of readFileSync(`${STATE}/ports`, 'utf8').split('\n')) {
+    const [k, v] = line.split('=')
+    if (k && v) ports[k] = v.trim()
+  }
+} catch { /* no instance yet: defaults */ }
+export const WEB = `http://localhost:${process.env.VERIFY_WEB_PORT || ports.WEB_PORT || 13000}`
+export const API = `http://localhost:${process.env.VERIFY_API_PORT || ports.API_PORT || 18000}`
 export const EVIDENCE = process.env.VERIFY_PARKING_EVIDENCE
   || `${process.env.HOME}/Downloads/verify-parking-${today}`
 mkdirSync(EVIDENCE, { recursive: true })

@@ -26,7 +26,8 @@ that drives only one of them is incomplete.
 | Feature | File | Status |
 |---|---|---|
 | Personel (users: create, delete, deactivate-with-history) | [personnel.md](personnel.md) | proven by `drives/personnel.mjs` |
-| POS kiosk exit: ticket lookup + cash payment | [pos-exit-cash.md](pos-exit-cash.md) | recipe, not yet driven |
+| POS kiosk exit: ticket lookup + cash payment, Reset, Mode setor karcis, Buka Palang Tanpa Karcis | [pos-exit-cash.md](pos-exit-cash.md) | Mode setor payment + Reset + dialog driven 2026-12-16 |
+| Pembersihan Tiket (bulk Batal of hanging tickets) | [tickets-cleanup.md](tickets-cleanup.md) | driven 2026-12-16 |
 | Laporan exports (Excel/PDF/CSV) | [reports-export.md](reports-export.md) | recipe, not yet driven |
 | Member + Excel import/export + iuran | [members.md](members.md) | recipe, not yet driven |
 | Perangkat (gates, booths, printers, serial) | [devices.md](devices.md) | recipe, not yet driven |

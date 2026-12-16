@@ -15,7 +15,7 @@ stop_tree() {  # the pid and its children (nuxt dev / uvicorn spawn workers)
 }
 stop_tree "$STATE/web.pid"
 stop_tree "$STATE/api.pid"
-redis-cli -p "$REDIS_PORT" shutdown nosave >/dev/null 2>&1 || true
+stop_tree "$STATE/redis.pid"  # by our pid file, never by port: a port may belong to someone else
 [[ -d "$STATE/pg" ]] && pg_ctl -D "$STATE/pg" stop -m fast >/dev/null 2>&1 || true
 
 rm -rf "$STATE"
