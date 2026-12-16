@@ -26,9 +26,12 @@
           <option value="ACTIVE">Aktif</option>
           <option value="COMPLETED">Selesai</option>
           <option value="LOST_CONTACT">Lost Contact</option>
-          <option value="VOID">Dibatalkan</option>
+          <option value="VOID">Void (Batal)</option>
         </select>
         <Button size="sm" @click="applyTransactionFilter">Filter</Button>
+        <Button v-if="authStore.isAdmin" size="sm" variant="outline" class="ml-auto" @click="openBulk">
+          Pembersihan Tiket
+        </Button>
       </div>
       <DataTable
         :data="transactions"
@@ -133,6 +136,42 @@
           <Button variant="outline" @click="voidTarget = null">Kembali</Button>
           <Button variant="destructive" :disabled="voidReason.trim().length < 3 || voiding" @click="submitVoid">
             {{ voiding ? 'Membatalkan...' : 'Batalkan tiket' }}
+          </Button>
+        </DialogFooter>
+      </DialogContent>
+    </Dialog>
+
+    <!-- Owner/admin: Batal hanging tickets of a los-palang window in one go -->
+    <Dialog :open="bulk.open" @update:open="(v) => { bulk.open = v }">
+      <DialogContent class="max-w-md">
+        <DialogHeader>
+          <DialogTitle>Pembersihan Tiket (Batal massal)</DialogTitle>
+        </DialogHeader>
+        <p class="text-sm text-muted-foreground">
+          Batalkan semua tiket <b>Aktif</b> yang masuk pada rentang jam ini (mis. saat los palang).
+          Tiket ditutup tanpa tarif, tidak masuk pendapatan, dan tercatat di log audit per tiket.
+          Pastikan sudah dicek dengan CCTV / Form Kejadian.
+        </p>
+        <div class="mt-3 grid grid-cols-2 gap-3">
+          <label class="text-xs font-medium text-muted-foreground">Masuk dari
+            <input v-model="bulk.from" type="datetime-local" class="form-control mt-1 w-full" @change="bulkReset">
+          </label>
+          <label class="text-xs font-medium text-muted-foreground">Sampai
+            <input v-model="bulk.to" type="datetime-local" class="form-control mt-1 w-full" @change="bulkReset">
+          </label>
+        </div>
+        <label for="bulk-reason" class="mt-3 block text-xs font-medium text-muted-foreground">Keterangan</label>
+        <input id="bulk-reason" v-model="bulk.reason" maxlength="200" class="form-control mt-1 w-full">
+        <p v-if="bulk.count !== null" class="mt-3 rounded-md bg-muted px-3 py-2 text-sm">
+          <b>{{ bulk.count }}</b> tiket aktif pada rentang ini.
+        </p>
+        <DialogFooter>
+          <Button variant="outline" @click="bulk.open = false">Kembali</Button>
+          <Button v-if="bulk.count === null" :disabled="!bulkValid || bulk.busy" @click="bulkRun(true)">
+            {{ bulk.busy ? 'Menghitung...' : 'Hitung tiket' }}
+          </Button>
+          <Button v-else variant="destructive" :disabled="!bulk.count || bulk.busy" @click="bulkRun(false)">
+            {{ bulk.busy ? 'Membatalkan...' : `Batalkan ${bulk.count} tiket` }}
           </Button>
         </DialogFooter>
       </DialogContent>
@@ -243,10 +282,50 @@ async function submitVoid() {
 }
 const { formatCurrency } = useFormatters()
 
+// Owner/admin bulk Batal (POST /api/transactions/bulk-void): count first, then confirm.
+const bulk = reactive({ open: false, from: '', to: '', reason: '', count: null, busy: false })
+const hhmm = (v) => (v ? v.slice(11, 16).replace(':', '.') : '')
+const bulkValid = computed(() => bulk.from && bulk.to && bulk.to > bulk.from && bulk.reason.trim().length >= 3)
+function openBulk() {
+  Object.assign(bulk, { open: true, from: '', to: '', reason: '', count: null, busy: false })
+}
+function bulkReset() {
+  bulk.count = null
+  // SOP wording: "Los Palang (Jam XX.XX–XX.XX)"; stays editable.
+  if (bulk.from && bulk.to && (!bulk.reason || bulk.reason.startsWith('Los Palang (Jam'))) {
+    bulk.reason = `Los Palang (Jam ${hhmm(bulk.from)}–${hhmm(bulk.to)})`
+  }
+}
+async function bulkRun(dryRun) {
+  bulk.busy = true
+  try {
+    const res = await fetchApi('/api/transactions/bulk-void', {
+      method: 'POST',
+      body: JSON.stringify({
+        entry_from: new Date(bulk.from).toISOString(),
+        entry_to: new Date(bulk.to).toISOString(),
+        reason: bulk.reason.trim(),
+        dry_run: dryRun,
+      }),
+    })
+    if (dryRun) {
+      bulk.count = res.count
+    } else {
+      toast.success(`${res.voided} tiket dibatalkan`)
+      bulk.open = false
+      loadTransactions()
+    }
+  } catch (err) {
+    toast.error(`Gagal: ${err.message}`)
+  } finally {
+    bulk.busy = false
+  }
+}
+
 // Detail dialog ("⋮" on each row).
 const detail = ref(null)
 const brokenPhoto = reactive({})
-const STATUS_LABEL = { ACTIVE: 'Aktif', COMPLETED: 'Selesai', VOID: 'Dibatalkan', LOST_CONTACT: 'Lost contact' }
+const STATUS_LABEL = { ACTIVE: 'Aktif', COMPLETED: 'Selesai', VOID: 'Void (Batal)', LOST_CONTACT: 'Lost contact' }
 const METHOD_LABEL = { CASH: 'Tunai', RFID_MEMBER: 'Member', EMONEY: 'E-Money' }
 function fmtTime(v) {
   return v ? new Date(v).toLocaleString('id-ID') : '-'

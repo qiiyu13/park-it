@@ -39,7 +39,7 @@ async def test_supervisor_manual_open_requests_photo(db_session):
             pub.return_value = "1-0"
             async with AsyncClient(transport=ASGITransport(app=app), base_url="http://test") as ac:
                 r = await ac.post(f"/api/gates/{gate.id}/manual-open",
-                                  json={"username": sup.username, "password": "rahasia123", "reason": "uji"})
+                                  json={"username": sup.username, "password": "rahasia123", "reason": "Uji Palang (Teknisi)"})
     finally:
         app.dependency_overrides.clear()
         auth_module.get_current_user = original

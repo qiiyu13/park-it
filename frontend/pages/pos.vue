@@ -73,7 +73,7 @@
         :can-pay-cash="gateStore.canPayCash"
         :can-pay-emoney="gateStore.canPayEmoney"
         :can-pay-rfid="gateStore.canPayRfid"
-        :cash-auto-open="cashAutoOpen"
+        :cash-auto-open="cashAutoOpen && !noOpenMode"
         :stage-label="stageLabel"
         :card-info="emoneyCardInfo"
         :balance="emoneyBalance"
@@ -87,7 +87,9 @@
         :transaction-count="posSession.transactionCount"
         :cash-collected="posSession.cashCollected"
         :last-entry="lastEntry"
+        :no-open-mode="noOpenMode"
         @barcode-lookup="onBarcodeLookup"
+        @toggle-no-open="noOpenMode = !noOpenMode"
         @lost-ticket="requestLostTicket"
         @plate-entered="onPlateEntered"
         @pay-cash="payCash"
@@ -105,6 +107,7 @@
             v-if="viewState === 'GATE_OPEN'"
             :change-amount="gateStore.changeAmount"
             @open-gate="openGateAction"
+            @finish-no-open="finishWithoutOpen"
           />
           <PosErrorView
             v-else
@@ -131,7 +134,7 @@
         :can-pay-emoney="canChoosePaymentMethod && gateStore.canPayEmoney"
         :can-pay-rfid="canChoosePaymentMethod && gateStore.canPayRfid"
         :vehicle-shortcut="vehicleShortcut"
-        :cash-auto-open="cashAutoOpen"
+        :cash-auto-open="cashAutoOpen && !noOpenMode"
         :gate-name="selectedGate?.name || ''"
         :shift-name="posSession.shiftName"
         :emoney-enabled="emoneyEnabled"
@@ -189,7 +192,7 @@
     <PosCashDialog
       v-model:open="showCashDialog"
       :tariff="currentTariff"
-      :cash-auto-open="cashAutoOpen"
+      :cash-auto-open="cashAutoOpen && !noOpenMode"
       @confirm="confirmCashPayment"
     />
 
@@ -823,7 +826,9 @@ async function confirmCashPayment(amount) {
     if (result?.success) {
       sound.paymentSuccess()
       posSession.addCashPayment(result.fee ?? (amount - (result.change_amount || 0)))
-      if (cashAutoOpen.value) {
+      if (noOpenMode.value) {
+        finishWithoutOpen()
+      } else if (cashAutoOpen.value) {
         const change = result.change_amount || 0
         toast.success(change > 0
           ? `Pembayaran berhasil. Kembalian Rp ${change.toLocaleString('id-ID')}`
@@ -1000,6 +1005,16 @@ async function openGateAction() {
   } else {
     toast.error(result?.message || 'Gagal membuka palang')
   }
+}
+
+// "Mode setor karcis": close-of-day scan of tickets collected during los palang.
+// Payments are recorded as usual; the barrier never opens while it is on.
+const noOpenMode = ref(false)
+
+// Paid already (recorded at payment); the car left earlier, so no relay pulse.
+function finishWithoutOpen() {
+  gateStore.clearTransaction()
+  toast.info('Lunas tercatat, palang tidak dibuka')
 }
 
 function requestManualOpen() {

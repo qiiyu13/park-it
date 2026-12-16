@@ -7,9 +7,11 @@
       :show-plate="showPlate"
       :plate-prefix="platePrefix"
       :vehicle-type-name="resolvedLaneVehicleTypeName"
+      :no-open-mode="noOpenMode"
       @barcode-lookup="(v) => $emit('barcode-lookup', v)"
       @plate-entered="$emit('plate-entered', $event)"
       @lost-ticket="$emit('lost-ticket')"
+      @toggle-no-open="$emit('toggle-no-open')"
     >
       <template v-if="$slots.actions" #actions><slot name="actions" /></template>
     </PosIdleAmbient>
@@ -196,6 +198,7 @@ const props = defineProps({
   showPlate: { type: Boolean, default: true },
   platePrefix: { type: String, default: '' },
   fallbackPlate: { type: String, default: '' },
+  noOpenMode: { type: Boolean, default: false },
 })
 
 defineEmits([
@@ -208,6 +211,7 @@ defineEmits([
   'plate-entered',
   'lost-ticket',
   'pay-rfid',
+  'toggle-no-open',
 ])
 
 const { formatCurrency, formatDuration, formatTime, maskCardNumber } = useFormatters()

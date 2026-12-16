@@ -1,9 +1,10 @@
 <template>
   <PosDialog :open="open" :blocking="loading" aria-labelledby="pos-manual-title" class="max-w-md" @close="close">
     <form v-if="open" @submit.prevent="onSubmit">
-      <h2 id="pos-manual-title" class="text-2xl font-semibold">Buka palang manual</h2>
+      <h2 id="pos-manual-title" class="text-2xl font-semibold">Buka Palang Tanpa Karcis</h2>
       <p class="mt-2 text-sm text-muted-foreground">
-        {{ gateName || 'Jalur keluar' }} — untuk tiket hilang, sensor gagal, atau uji palang. Semua pembukaan tercatat di audit.
+        {{ gateName || 'Jalur keluar' }} — dengan izin supervisor/admin. Tercatat di audit beserta foto.
+        Karcis hilang lewat menu <b>Karcis Hilang</b> (denda tercatat), bukan di sini.
       </p>
 
       <label for="pos-manual-username" class="mt-5 block text-xs font-semibold text-muted-foreground">Username supervisor/admin</label>
@@ -24,23 +25,17 @@
         class="mt-1 w-full rounded-md border border-border bg-background px-3 py-2 text-base text-foreground outline-none focus:border-primary"
       >
 
-      <label for="pos-manual-reason" class="mt-4 block text-xs font-semibold text-muted-foreground">Alasan (wajib)</label>
-      <input
-        id="pos-manual-reason"
-        v-model="reason"
-        required
-        minlength="3"
-        maxlength="100"
-        class="mt-1 w-full rounded-md border border-border bg-background px-3 py-2 text-base text-foreground outline-none focus:border-primary"
-        placeholder="Tulis alasan atau pilih di bawah"
-      >
-      <div class="mt-2 flex flex-wrap gap-1.5">
-        <button
-          v-for="r in QUICK_REASONS" :key="r" type="button"
-          class="rounded-full border border-border px-2.5 py-1 text-xs text-muted-foreground hover:border-primary hover:text-foreground"
-          @click="reason = r"
-        >{{ r }}</button>
-      </div>
+      <fieldset class="mt-4">
+        <legend class="text-xs font-semibold text-muted-foreground">Alasan (pilih satu)</legend>
+        <div id="pos-manual-reason" class="mt-1 grid gap-1.5" role="radiogroup">
+          <button
+            v-for="r in MANUAL_OPEN_REASONS" :key="r" type="button" role="radio" :aria-checked="reason === r"
+            class="rounded-md border px-3 py-2 text-left text-sm"
+            :class="reason === r ? 'border-primary bg-primary/10 font-semibold text-foreground' : 'border-border text-muted-foreground hover:border-primary hover:text-foreground'"
+            @click="reason = r"
+          >{{ r }}</button>
+        </div>
+      </fieldset>
 
       <p v-if="error" role="alert" class="mt-3 text-sm font-medium text-destructive">{{ error }}</p>
 
@@ -69,8 +64,14 @@ const emit = defineEmits(['update:open', 'confirm'])
 const username = ref('')
 const password = ref('')
 const reason = ref('')
-const QUICK_REASONS = ['Tiket hilang', 'Sensor/loop gagal', 'Kendaraan darurat', 'Uji palang']
-const canSubmit = computed(() => username.value && password.value && reason.value.trim().length >= 3)
+// Fixed list (Romi 16-12-2026), no free text; the API accepts only these.
+const MANUAL_OPEN_REASONS = [
+  'Los Palang (Kondisi Ramai)',
+  'Tamu Manajemen / VIP / Dinas',
+  'Kendaraan Darurat',
+  'Uji Palang (Teknisi)',
+]
+const canSubmit = computed(() => username.value && password.value && MANUAL_OPEN_REASONS.includes(reason.value))
 
 watch(() => props.open, (open) => {
   if (!open) return
@@ -88,7 +89,7 @@ function onSubmit() {
   emit('confirm', {
     username: username.value.trim(),
     password: password.value,
-    reason: reason.value.trim(),
+    reason: reason.value,
   })
 }
 </script>

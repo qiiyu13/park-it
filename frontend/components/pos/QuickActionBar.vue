@@ -49,7 +49,7 @@ const shortcuts = computed(() => [
   ...(props.canPayRfid ? [{ key: 'F3', label: 'Kartu member' }] : []),
   ...(props.awaitingGateOpen
     ? [{ key: 'Space', label: 'Buka palang' }]
-    : [{ key: 'F11', label: 'Buka manual', action: () => emit('manual-open') }]),
+    : [{ key: 'F11', label: 'Buka tanpa karcis', action: () => emit('manual-open') }]),
   { key: 'F12', label: 'Cetak ulang struk', action: () => emit('reprint-receipt') },
 ])
 </script>

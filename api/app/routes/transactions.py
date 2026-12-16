@@ -159,3 +159,72 @@ async def void_ticket(
         user_agent=request.headers.get("user-agent"),
     )
     return {"success": True, "transaction_id": tx.id, "status": tx.status}
+
+
+class BulkVoidRequest(BaseModel):
+    """Batal every ACTIVE ticket that entered in a time window (e.g. a los-palang hour)."""
+
+    entry_from: datetime
+    entry_to: datetime
+    gate_in_id: int | None = None
+    reason: str = Field(..., min_length=3, max_length=200)
+    dry_run: bool = True
+
+
+BULK_VOID_MAX = 5000
+
+
+@router.post("/bulk-void")
+async def bulk_void_tickets(
+    data: BulkVoidRequest,
+    request: Request,
+    db: AsyncSession = Depends(get_db, scope="function"),
+    current_user: dict = Depends(require_admin),
+) -> dict:
+    """Admin/owner: close hanging ACTIVE tickets in an entry-time window (audited per ticket).
+
+    dry_run=true only counts. Same path as the single "Batalkan" button, so
+    revenue (COMPLETED only) and area counters stay consistent.
+    """
+    tz = ZoneInfo(get_settings().app_timezone)
+    entry_from, entry_to = (d if d.tzinfo else d.replace(tzinfo=tz) for d in (data.entry_from, data.entry_to))
+    if entry_to <= entry_from:
+        raise HTTPException(status_code=422, detail="Rentang waktu tidak valid")
+    if entry_to > datetime.now(tz) + timedelta(minutes=1):
+        raise HTTPException(status_code=422, detail="Batas akhir tidak boleh di masa depan")
+    stmt = select(ParkingTransaction.id).where(
+        ParkingTransaction.status == "ACTIVE",
+        ParkingTransaction.entry_time >= entry_from,
+        ParkingTransaction.entry_time < entry_to,
+    )
+    if data.gate_in_id:
+        stmt = stmt.where(ParkingTransaction.gate_in_id == data.gate_in_id)
+    ids = (await db.execute(stmt.order_by(ParkingTransaction.id))).scalars().all()
+    if len(ids) > BULK_VOID_MAX:
+        raise HTTPException(status_code=422, detail=f"Terlalu banyak tiket ({len(ids)}), persempit rentang")
+    if data.dry_run:
+        return {"success": True, "dry_run": True, "count": len(ids)}
+
+    reason = data.reason.strip()
+    user_id = int(current_user["sub"]) if current_user.get("sub") else None
+    voided = 0
+    for tx_id in ids:
+        try:
+            tx = await void_transaction(db, tx_id, reason)
+        except (LookupError, ValueError):
+            continue  # paid or e-money in flight since the count: leave it
+        await log_action(
+            db,
+            action="TRANSACTION_VOID",
+            user_id=user_id,
+            username=current_user.get("username"),
+            entity_type="ParkingTransaction",
+            entity_id=str(tx.id),
+            details={"reason": reason, "barcode": tx.barcode, "bulk": True},
+            ip_address=request.client.host if request.client else None,
+            user_agent=request.headers.get("user-agent"),
+        )
+        voided += 1
+    await db.commit()
+    logger.info("transactions_bulk_voided", count=voided, reason=reason, by=current_user.get("username"))
+    return {"success": True, "dry_run": False, "count": len(ids), "voided": voided}

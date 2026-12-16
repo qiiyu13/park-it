@@ -115,6 +115,7 @@ class GateInDaemon(BaseDaemon):
         self._poll_task: asyncio.Task | None = None
         self._validating_task: asyncio.Task | None = None
         self._processing_task: asyncio.Task | None = None
+        self._thanks_task: asyncio.Task | None = None
         self._pass_task: asyncio.Task | None = None
         self._in1_on = False
         self._in1_off_at = 0.0
@@ -886,7 +887,7 @@ class GateInDaemon(BaseDaemon):
             # Gate-open commands are never redelivered (see open_gate above).
             return command_type in _GATE_OPEN_COMMANDS
 
-    async def _cmd_open_gate(self) -> bool:
+    async def _cmd_open_gate(self, thanks_after_s: float = 0.0) -> bool:
         """Open the gate. Returns False if the relay never fired (after inline
         retry) so we never advance to OPENING on a failed open — the daemon must
         not believe a closed barrier is open. The failure is reported via the
@@ -896,9 +897,31 @@ class GateInDaemon(BaseDaemon):
             logger.error("gate_open_failed_hard", gate_id=self.gate_id)
             await self.publish_event(BaseEvent(event_type="gate_open_failed", gate_id=self.gate_id))
             return False
-        await self._cmd_play_audio(6)  # 6 = "Terima kasih"
+        if thanks_after_s > 0:
+            # A previous track ("Silakan ambil tiket") is still playing and the MP3
+            # module cuts a track off when the next one starts: thank them after it.
+            self._cancel_task(self._thanks_task)
+            self._thanks_task = asyncio.create_task(self._thank_later(thanks_after_s))
+        else:
+            await self._cmd_play_audio(6)  # 6 = "Terima kasih"
         await self._on_gate_opened()
         return True
+
+    async def _thank_later(self, delay_s: float) -> None:
+        try:
+            await asyncio.sleep(delay_s)
+            await self._cmd_play_audio(6)  # 6 = "Terima kasih"
+        except asyncio.CancelledError:
+            raise
+        except Exception as e:  # a missed "thank you" must never touch the lane state
+            logger.warning("thanks_audio_failed", gate_id=self.gate_id, error=str(e))
+
+    def _ticket_track_seconds(self) -> float:
+        """How long the ticket prompt plays before "Terima kasih" may start (per gate)."""
+        try:
+            return max(0.0, float(self.hw.get("audio", {}).get("ticket_track_seconds", 3.0)))
+        except (TypeError, ValueError):
+            return 3.0
 
     async def _cmd_play_audio(self, track: int) -> None:
         track_map = self.hw.get("audio", {}).get("track_map", {})
@@ -984,6 +1007,7 @@ class GateInDaemon(BaseDaemon):
             logger.info("cash_ticket_print_skipped_disabled", gate_id=self.gate_id, barcode=barcode)
             if audio_cfg.get("enabled", True):
                 await self._cmd_play_audio(audio_cfg.get("ticket_track", 2))  # 2 = "Silakan ambil tiket"
+                return await self._cmd_open_gate(thanks_after_s=self._ticket_track_seconds())
             return await self._cmd_open_gate()
 
         print_success = False
@@ -1071,7 +1095,9 @@ class GateInDaemon(BaseDaemon):
             if audio_cfg.get("enabled", True):
                 await self._cmd_play_audio(audio_cfg.get("ticket_track", 2))  # 2 = "Silakan ambil tiket"
 
-        return await self._cmd_open_gate()
+        # Either prompt (ticket or print-error) just started playing: let it finish.
+        prompted = audio_cfg.get("enabled", True)
+        return await self._cmd_open_gate(thanks_after_s=self._ticket_track_seconds() if prompted else 0.0)
 
     async def _cmd_reject_card(self, line1: str, line2: str, audio_track: int, display_seconds: float) -> None:
         """Show rejection message then return to WAITING_INPUT — driver can retry immediately."""

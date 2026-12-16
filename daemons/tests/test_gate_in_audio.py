@@ -174,3 +174,41 @@ class TestGateInOpenReliability:
         assert ok is True, "open must succeed once the controller reconnects"
         daemon._on_gate_opened.assert_awaited_once()
         assert daemon._send_controller_command.await_count == 3
+
+
+class TestTicketPromptNotCutOff:
+    """"Silakan ambil tiket" must finish before "Terima kasih" starts (client report 15-12)."""
+
+    @staticmethod
+    def _daemon(seconds):
+        audio = {"enabled": True, "welcome_track": 1, "ticket_track": 2, "error_track": 11,
+                 "ticket_track_seconds": seconds}
+        d = GateInDaemon(gate_id="GIN01", config=_make_config({"audio": audio, "ticket_printer": {"enabled": False}}))
+        d._send_controller_command = AsyncMock(return_value=True)
+        d._relay_open_reliable = AsyncMock(return_value=True)
+        d._on_gate_opened = AsyncMock()
+        d.publish_event = AsyncMock()
+        return d
+
+    @staticmethod
+    def _tracks(d):
+        return [s for s in (str(c.args[0]) for c in d._send_controller_command.call_args_list) if "MT" in s]
+
+    @pytest.mark.asyncio
+    async def test_thanks_waits_for_ticket_prompt(self):
+        import asyncio
+
+        d = self._daemon(0.05)
+        assert await d._cmd_print_ticket_then_open("12345", "Masuk Mobil 1") is True
+        d._relay_open_reliable.assert_awaited_once()  # barrier opens right away
+        tracks = self._tracks(d)
+        assert any("MT00002" in t for t in tracks) and not any("MT00006" in t for t in tracks)
+        await asyncio.sleep(0.1)
+        tracks = self._tracks(d)
+        assert "MT00006" in tracks[-1], tracks  # thanks plays after the prompt
+
+    @pytest.mark.asyncio
+    async def test_plain_open_thanks_immediately(self):
+        d = self._daemon(3.0)
+        assert await d._cmd_open_gate() is True
+        assert any("MT00006" in t for t in self._tracks(d))

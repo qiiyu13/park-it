@@ -20,6 +20,14 @@
           placeholder="Nomor tiket / kartu"
           class="mt-4 h-14 border-border bg-background font-mono text-lg focus-visible:ring-2 focus-visible:ring-primary"
         />
+        <button
+          type="button"
+          class="mt-2 rounded-md border border-border px-3 py-1.5 text-sm font-medium text-muted-foreground hover:bg-surface hover:text-foreground"
+          title="Kosongkan isian sebelum Enter (tidak mengubah data, tidak membuka palang)"
+          @click="resetInput"
+        >
+          Reset
+        </button>
       </form>
 
       <form v-if="showPlate" aria-labelledby="pos-plate-label" class="mt-6 border-t border-border pt-4" @submit.prevent="onPlateSubmit">
@@ -37,9 +45,24 @@
       </form>
     </div>
 
-    <button v-if="!$slots.actions" type="button" class="mt-3 rounded-md px-3 py-2 text-sm font-semibold hover:bg-surface" @click="$emit('lost-ticket')">
-      Tiket hilang
-    </button>
+    <div v-if="!$slots.actions" class="mt-3 flex flex-wrap items-center gap-2">
+      <button type="button" class="rounded-md px-3 py-2 text-sm font-semibold hover:bg-surface" @click="$emit('lost-ticket')">
+        Tiket hilang
+      </button>
+      <!-- Close-of-day SOP: scan tickets collected during "los palang" without opening the barrier. -->
+      <button
+        type="button"
+        class="rounded-md border px-3 py-2 text-sm font-medium"
+        :class="noOpenMode ? 'border-warning bg-warning/15 text-foreground' : 'border-border text-muted-foreground hover:bg-surface'"
+        :aria-pressed="noOpenMode"
+        @click="$emit('toggle-no-open')"
+      >
+        Mode setor karcis: {{ noOpenMode ? 'AKTIF' : 'mati' }}
+      </button>
+    </div>
+    <p v-if="noOpenMode" role="status" class="mt-2 rounded-md border border-warning bg-warning/15 px-3 py-2 text-sm font-semibold">
+      Mode setor karcis aktif: pembayaran dicatat, palang TIDAK dibuka. Matikan setelah selesai.
+    </p>
 
     <dl class="mt-4 grid grid-cols-2 gap-4 border-t border-border px-3 pt-4">
       <div>
@@ -65,9 +88,10 @@ const props = defineProps({
   showPlate: { type: Boolean, default: true },
   platePrefix: { type: String, default: '' },
   vehicleTypeName: { type: String, default: '' },
+  noOpenMode: { type: Boolean, default: false },
 })
 
-const emit = defineEmits(['barcode-lookup', 'plate-entered', 'lost-ticket'])
+const emit = defineEmits(['barcode-lookup', 'plate-entered', 'lost-ticket', 'toggle-no-open'])
 const { formatCurrency } = useFormatters()
 const barcodeInput = ref(null)
 const barcodeValue = ref('')
@@ -83,6 +107,14 @@ function onBarcodeSubmit() {
   if (!ticket) return
   emit('barcode-lookup', ticket)
   barcodeValue.value = ''
+}
+
+// Clears what was typed/scanned before Enter only: no API call, no barrier.
+function resetInput() {
+  barcodeValue.value = ''
+  plateValue.value = props.platePrefix ? `${props.platePrefix} ` : ''
+  emit('plate-entered', '')
+  focusBarcode()
 }
 
 function onPlateInput(event) {

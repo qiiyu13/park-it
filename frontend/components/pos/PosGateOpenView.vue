@@ -10,6 +10,14 @@
       Buka palang
       <kbd class="rounded-md border border-current px-2 py-1 font-mono text-sm">Space</kbd>
     </button>
+    <!-- Close-of-day SOP: scanning tickets collected during "los palang" (car already gone). -->
+    <button
+      type="button"
+      class="mt-2 w-full rounded-lg border border-border px-4 py-2 text-sm font-medium text-muted-foreground hover:bg-surface hover:text-foreground"
+      @click="$emit('finish-no-open')"
+    >
+      Lunas tanpa buka palang (kendaraan sudah keluar)
+    </button>
   </section>
 </template>
 
@@ -17,6 +25,6 @@
 import { useFormatters } from '~/composables/useFormatters'
 
 defineProps({ changeAmount: { type: Number, default: 0 } })
-defineEmits(['open-gate'])
+defineEmits(['open-gate', 'finish-no-open'])
 const { formatCurrency } = useFormatters()
 </script>
